@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 
 import torch
@@ -923,3 +925,4 @@ def collate_fn(data,
         ret_list.append(None)
 
     return ret_list
+

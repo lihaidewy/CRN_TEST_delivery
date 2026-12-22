@@ -1,4 +1,6 @@
 # Copyright (c) Megvii Inc. All rights reserved.
+from __future__ import annotations
+
 import torch
 from torch import nn
 import torch.nn.functional as F
@@ -563,3 +565,4 @@ class BaseLSSFPN(nn.Module):
             return torch.cat(ret_feature_list, 1), key_frame_res[1], self.times
         else:
             return torch.cat(ret_feature_list, 1), self.times
+

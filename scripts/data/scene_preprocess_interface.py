@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
 """Config-driven preparation of one static roadside camera-radar scene.
 
-The interface deliberately separates *scene calibration* from model code:
-
-  1. ``init --interactive`` collects the camera/radar installation parameters
-     into one JSON scene manifest;
-  2. ``validate`` checks geometry, paths and calibration conventions without
-     writing data; and
-  3. ``prepare`` creates the CRN radar BEV, PV, sparse-depth and info-pkl
-     files from that manifest.
+Read an existing scene JSON and prepare model data. No interactive setup,
+installation, preview, training or evaluation is started by this program.
+``validate`` and ``prepare --dry-run`` are optional read-only checks.
 
 It is intended for tabular radar data and one S3-style JSON annotation per
 frame. The scene JSON selects either polar range/azimuth input or Cartesian
@@ -16,13 +11,9 @@ radar-local x/y input. CSV columns and radar installation parameters are
 declared in the scene JSON; speed must be radial Doppler speed.
 
 Examples:
-  python scripts/data/scene_preprocess_interface.py init \
-      --interactive --output configs/my_real_scene.json
   python scripts/data/scene_preprocess_interface.py validate \
       --config configs/my_real_scene.json
   python scripts/data/scene_preprocess_interface.py prepare \
-      --config configs/my_real_scene.json --image-mode symlink
-  python scripts/data/scene_preprocess_interface.py run \
       --config configs/my_real_scene.json --image-mode symlink
 
 ``prepare`` is independent from the legacy S1/S2/S3 scripts and never edits
@@ -34,11 +25,14 @@ from __future__ import annotations
 
 import argparse
 import csv
+import filecmp
 import json
 import os
 import pickle
 import shutil
 import sys
+import tempfile
+import copy
 from collections import defaultdict
 from pathlib import Path
 
@@ -53,8 +47,14 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from config.scene_config import (
     AXIS_FORWARD_LEFT_UP_TO_RIGHT_DOWN_FORWARD,
+    ANNOTATION_VISIBILITY_VALUES,
+    EXCLUDED_ANNOTATION_VISIBILITY,
     load_scene_config,
     radar_signal_config_fingerprint,
+)
+from scripts.data.radar_csv_utils import detect_csv_dialect, resolve_csv_columns
+from scripts.data.frame_selection import (
+    FRAME_SELECTION_POLICY, discover_camera_frames, describe_camera_frames,
 )
 
 
@@ -84,6 +84,16 @@ def chronological_split(raw_frames: list[int], config: dict) -> tuple[dict[int, 
             'train': len(raw_frames), 'val': 0, 'test': 0,
         }
     total = len(raw_frames)
+    if split['strategy'] == 'within_case_chronological':
+        if total < 2:
+            raise ValueError(
+                'Each case needs at least two valid frames for a within-case train/test split.')
+        n_train = round(total * float(split['train_ratio']))
+        n_train = min(max(n_train, 1), total - 1)
+        names = ['train'] * n_train + ['test'] * (total - n_train)
+        return dict(zip(raw_frames, names)), {
+            'train': n_train, 'val': 0, 'test': total - n_train,
+        }
     if total < 3:
         raise ValueError('Chronological train/val/test splitting requires at least three valid frames.')
     n_train = round(total * float(split['train_ratio']))
@@ -99,32 +109,47 @@ def chronological_split(raw_frames: list[int], config: dict) -> tuple[dict[int, 
 
 
 def load_radar_csv(
-        path: Path, columns: dict[str, str], coordinate_mode: str = 'without_xy'
+        path: Path, columns: dict[str, str], coordinate_mode: str = 'without_xy',
+        signal_feature_type: str = 'snr'
 ) -> dict[int, list[dict[str, float]]]:
     grouped: dict[int, list[dict[str, float]]] = defaultdict(list)
     if coordinate_mode not in ('with_xy', 'without_xy'):
         raise ValueError('radar_coordinate_mode must be `with_xy` or `without_xy`.')
     coordinate_keys = ('x', 'y') if coordinate_mode == 'with_xy' else ('range', 'azimuth')
-    required_keys = ('frame', 'radial_speed', 'snr', *coordinate_keys)
+    if signal_feature_type not in ('none', 'rcs', 'snr'):
+        raise ValueError('signal_feature_type must be `none`, `rcs`, or `snr`.')
+    required_keys = ['frame', 'radial_speed', *coordinate_keys]
+    if signal_feature_type != 'none':
+        required_keys.append('snr')
     missing_keys = [key for key in required_keys if key not in columns or not str(columns[key])]
     if missing_keys:
         raise ValueError(f'radar_columns missing required keys for {coordinate_mode}: {missing_keys}.')
     with path.open(newline='', encoding='utf-8-sig') as handle:
-        reader = csv.DictReader(handle)
-        required = {columns[key] for key in required_keys}
-        if reader.fieldnames is None or not required.issubset(reader.fieldnames):
-            raise ValueError(f'{path} must contain CSV columns {sorted(required)}; got {reader.fieldnames}.')
+        sample = handle.read(65536)
+        dialect = detect_csv_dialect(sample)
+        handle.seek(0)
+        reader = csv.DictReader(handle, dialect=dialect)
+        if reader.fieldnames is None:
+            raise ValueError(f'{path} has no CSV header.')
+        try:
+            actual_columns = resolve_csv_columns(reader.fieldnames, columns, required_keys)
+        except ValueError as exc:
+            raise ValueError(f'{path}: {exc}') from exc
         for point_id, row in enumerate(reader):
-            values = {'radial_speed_mps': float(row[columns['radial_speed']]),
-                      'snr': float(row[columns['snr']])}
+            values = {'radial_speed_mps': float(row[actual_columns['radial_speed']])}
+            # Keep the historical 7-channel radar tensor intact while ensuring
+            # no signal-strength information enters the model in `none` mode.
+            values['snr'] = (0.0 if signal_feature_type == 'none'
+                             else float(row[actual_columns['snr']]))
             if coordinate_mode == 'with_xy':
-                values.update(x_m=float(row[columns['x']]), y_m=float(row[columns['y']]))
+                values.update(x_m=float(row[actual_columns['x']]),
+                              y_m=float(row[actual_columns['y']]))
             else:
-                values.update(range_m=float(row[columns['range']]),
-                              angle=float(row[columns['azimuth']]))
+                values.update(range_m=float(row[actual_columns['range']]),
+                              angle=float(row[actual_columns['azimuth']]))
             if not all(np.isfinite(value) for value in values.values()):
                 raise ValueError(f'{path}: row {point_id + 2} contains NaN or infinity.')
-            grouped[int(row[columns['frame']])].append({
+            grouped[int(row[actual_columns['frame']])].append({
                 **values,
                 'point_id': point_id,
             })
@@ -217,6 +242,12 @@ def _validate_annotation(annotation: dict, config: dict, frame: int) -> None:
         raise ValueError(f'Frame {frame}: annotation objects must be a list.')
     for object_index, obj in enumerate(objects):
         context = f'Frame {frame}, object {object_index}'
+        visibility = obj.get('visibility')
+        if (visibility is not None and
+                (not isinstance(visibility, str) or
+                 visibility not in ANNOTATION_VISIBILITY_VALUES)):
+            raise ValueError(
+                f'{context}: visibility must be `full`, `partial`, or `none`; got {visibility!r}.')
         for key, length in (('translation', 3), ('size', 3)):
             value = obj.get(key)
             if not isinstance(value, (list, tuple)) or len(value) != length:
@@ -245,12 +276,28 @@ def _validate_annotation(annotation: dict, config: dict, frame: int) -> None:
                 f'Frame {frame}: annotation extrinsics differ from the static scene config.')
 
 
+def _visibility_counts(annotation: dict, config: dict) -> dict[str, int]:
+    counts = {'full': 0, 'partial': 0, 'none': 0, 'missing': 0}
+    for obj in annotation.get('objects', []):
+        visibility = obj.get('visibility')
+        key = visibility if visibility is not None else 'missing'
+        counts[key] += 1
+    excluded_values = set(EXCLUDED_ANNOTATION_VISIBILITY)
+    counts['excluded'] = sum(counts.get(value, 0) for value in excluded_values)
+    counts['kept'] = sum(counts[key] for key in ('full', 'partial', 'none', 'missing')) - counts['excluded']
+    return counts
+
+
 def _annotation_to_infos(annotation: dict, config: dict, frame: int) -> list[dict]:
     scene_id = config['scene_id']
     bev = config.get('bev')
     annotation_config = config['annotations']
+    excluded_visibility = set(EXCLUDED_ANNOTATION_VISIBILITY)
     infos: list[dict] = []
     for obj in annotation.get('objects', []):
+        visibility = obj.get('visibility')
+        if visibility in excluded_visibility:
+            continue
         length, width, height = map(float, obj['size'])
         x, y, _ = map(float, obj['translation'])
         yaw = float(obj['rotation'])
@@ -260,7 +307,7 @@ def _annotation_to_infos(annotation: dict, config: dict, frame: int) -> list[dic
             if not (x_min <= x <= x_max and y_min <= y <= y_max):
                 raise ValueError(f'{scene_id} frame {frame}: GT {(x, y)} outside configured BEV bounds.')
         velocity = list(map(float, obj.get('velocity', [0.0, 0.0, 0.0])))
-        infos.append({
+        info = {
             'token': f'{scene_id}_{obj.get("token", "car")}',
             'category_name': annotation_config['category_name'],
             # Input S3-style labels use ground-contact XY; CRN expects box center Z.
@@ -270,11 +317,28 @@ def _annotation_to_infos(annotation: dict, config: dict, frame: int) -> list[dic
             'velocity': (velocity + [0.0, 0.0, 0.0])[:3],
             'num_lidar_pts': 0,
             'num_radar_pts': 1,
-        })
+        }
+        if visibility is not None:
+            info['visibility'] = visibility
+        infos.append(info)
     return infos
 
 
-def prepare(config: dict, config_dir: Path, image_mode: str, dry_run: bool, max_frames: int | None) -> None:
+def _paired_raw_frames(points_by_frame: dict, image_dir: Path, annotation_dir: Path,
+                       image_template: str, annotation_template: str,
+                       frame_offset: int) -> list[int]:
+    """Return JSON/image frame IDs mapped back to radar IDs, even if radar is empty.
+
+    points_by_frame is retained for call compatibility, not candidate selection.
+    Mapping remains: camera/JSON frame = radar frame + frame_offset.
+    """
+    inventory = discover_camera_frames(image_dir, annotation_dir, image_template, annotation_template)
+    print('[frames] ' + describe_camera_frames(inventory))
+    return [frame - frame_offset for frame in inventory.frames]
+
+
+def _prepare_single(config: dict, config_dir: Path, image_mode: str, dry_run: bool,
+                    max_frames: int | None) -> None:
     inputs, output, calibration = config['inputs'], config['output'], config['calibration']
     scene_id = config['scene_id']
     data_root = _config_path(config_dir, output['data_root'])
@@ -286,6 +350,7 @@ def prepare(config: dict, config_dir: Path, image_mode: str, dry_run: bool, max_
     timestamp_start = int(config.get('timestamp_start_us', 1700000000000000))
     timestamp_step = int(config.get('timestamp_step_us', 100000))
     key_prefix = scene_id
+    case_id = str(config.get('case_id', scene_id))
     target_image_dir = data_root / 'samples' / 'CAM_FRONT'
     derived_dirs = {
         'raw': data_root / 'samples' / 'RADAR_FRONT',
@@ -301,26 +366,41 @@ def prepare(config: dict, config_dir: Path, image_mode: str, dry_run: bool, max_
                   [0.0, 0.0, 1.0]], dtype=np.float64)
     image_w, image_h = int(calibration['camera']['image_width']), int(calibration['camera']['image_height'])
     radar_coordinate_mode = inputs.get('radar_coordinate_mode', 'without_xy')
+    signal_feature_type = calibration['radar']['signal_feature']['type']
     points_by_frame = load_radar_csv(
-        radar_csv, inputs['radar_columns'], radar_coordinate_mode)
-    raw_frames = sorted(points_by_frame)
-    if max_frames is not None:
-        raw_frames = raw_frames[:max_frames]
+        radar_csv, inputs['radar_columns'], radar_coordinate_mode, signal_feature_type)
     frame_offset = int(inputs.get('frame_id_offset', 0))
-
-    print(f'[scene={scene_id}] input radar frames={len(points_by_frame)}; selected={len(raw_frames)}; '
-          f'frame offset={frame_offset}')
+    paired = _paired_raw_frames(points_by_frame, image_dir, annotation_dir,
+                                image_template, annotation_template, frame_offset)
+    if not paired:
+        raise FileNotFoundError(
+            f'case {case_id}: no paired JSON/image frames. '
+            f'Check image directory {image_dir}, annotation directory {annotation_dir}, '
+            f'filename templates {image_template!r}/{annotation_template!r} and '
+            f'frame_id_offset={frame_offset}.')
+    selected = paired[:max_frames]
+    print(f'[scene={scene_id}] input radar frames={len(points_by_frame)}; paired={len(paired)}; '
+          f'selected={len(selected)}; frame offset={frame_offset}')
+    missing_radar = sum(not points_by_frame.get(frame) for frame in selected)
+    print(f'[radar] 所选帧无雷达记录={missing_radar}/{len(selected)}；这些帧保留并生成空雷达文件。')
+    visibility_totals = {'full': 0, 'partial': 0, 'none': 0, 'missing': 0,
+                         'excluded': 0, 'kept': 0}
     if radar_coordinate_mode == 'with_xy':
         print('[geometry] Radar input=with_xy; '
               f"local y positive={inputs.get('radar_xy_y_positive', 'left')}; ")
     else:
         print('[geometry] Radar input=without_xy; '
               f"Range={calibration['radar']['range_type']}; Angle=horizontal azimuth; ")
-    print(f"radar H={calibration['radar']['height_above_ground_m']} m; "
-          f"return plane={calibration['radar'].get('return_height_above_ground_m', 0.0)} m; "
-          f"yaw={calibration['radar']['yaw_deg']} deg")
+    if radar_coordinate_mode == 'with_xy':
+        print(f"radar input=with_xy; return plane="
+              f"{calibration['radar'].get('return_height_above_ground_m', 0.0)} m; "
+              f"yaw={calibration['radar']['yaw_deg']} deg")
+    else:
+        print(f"radar input=without_xy; radar H={calibration['radar']['height_above_ground_m']} m; "
+              f"return plane={calibration['radar'].get('return_height_above_ground_m', 0.0)} m; "
+              f"yaw={calibration['radar']['yaw_deg']} deg")
     if dry_run:
-        for raw_frame in raw_frames:
+        for raw_frame in selected:
             frame = raw_frame + frame_offset
             image_path = image_dir / _frame_name(image_template, frame)
             annotation_path = annotation_dir / _frame_name(annotation_template, frame)
@@ -337,19 +417,17 @@ def prepare(config: dict, config_dir: Path, image_mode: str, dry_run: bool, max_
                     f'{image_w}x{image_h}.  Do not reuse calibration after crop/resize/zoom changes.')
             annotation = json.loads(annotation_path.read_text(encoding='utf-8'))
             _validate_annotation(annotation, config, frame)
+            counts = _visibility_counts(annotation, config)
+            for name in visibility_totals:
+                visibility_totals[name] += counts[name]
+        print('[visibility] selected frames: '
+              f"full={visibility_totals['full']}, partial={visibility_totals['partial']}, "
+              f"none={visibility_totals['none']}, missing={visibility_totals['missing']}; "
+              f"excluded={visibility_totals['excluded']}, retained={visibility_totals['kept']}")
         print('[DRY RUN PASS] All selected radar/image/annotation frames and calibration are valid; no files were written.')
         return
 
-    valid_raw_frames = []
-    for raw_frame in raw_frames:
-        frame = raw_frame + frame_offset
-        image_path = image_dir / _frame_name(image_template, frame)
-        annotation_path = annotation_dir / _frame_name(annotation_template, frame)
-        if image_path.is_file() and annotation_path.is_file():
-            valid_raw_frames.append(raw_frame)
-        else:
-            print(f'[SKIP] frame={frame}: missing image or annotation')
-    split_by_frame, split_counts = chronological_split(valid_raw_frames, config)
+    split_by_frame, split_counts = chronological_split(selected, config)
     print(
         f'[dataset split] strategy={config["dataset_split"]["strategy"]}; '
         f'train/val/test={split_counts["train"]}/{split_counts["val"]}/{split_counts["test"]}')
@@ -360,7 +438,7 @@ def prepare(config: dict, config_dir: Path, image_mode: str, dry_run: bool, max_
     infos, summary = [], []
     infos_by_split = {name: [] for name in ('train', 'val', 'test')}
     train_pv_signal_values = []
-    for raw_frame in valid_raw_frames:
+    for raw_frame in selected:
         frame = raw_frame + frame_offset
         source_image = image_dir / _frame_name(image_template, frame)
         source_annotation = annotation_dir / _frame_name(annotation_template, frame)
@@ -370,11 +448,14 @@ def prepare(config: dict, config_dir: Path, image_mode: str, dry_run: bool, max_
         _link_or_copy(source_image, target_image, image_mode)
         annotation = json.loads(source_annotation.read_text(encoding='utf-8'))
         _validate_annotation(annotation, config, frame)
+        frame_visibility = _visibility_counts(annotation, config)
+        for name in visibility_totals:
+            visibility_totals[name] += frame_visibility[name]
         raw_rows: list[np.ndarray] = []
         bev_rows: list[list[float]] = []
         pv_rows: list[list[float]] = []
         depth_rows: list[list[float]] = []
-        for point in points_by_frame[raw_frame]:
+        for point in points_by_frame.get(raw_frame, []):
             converted = radar_point_to_bev(point, config)
             if converted is None:
                 continue
@@ -390,7 +471,7 @@ def prepare(config: dict, config_dir: Path, image_mode: str, dry_run: bool, max_
                 if 0 <= u < image_w and 0 <= v < image_h:
                     pv_rows.append([u, v, forward, point['snr'], radial_vxy[0], radial_vxy[1], 0.0])
                     depth_rows.append([u, v, forward])
-                    if split_name == 'train':
+                    if split_name == 'train' and signal_feature_type != 'none':
                         train_pv_signal_values.append(point['snr'])
         np.asarray(raw_rows, dtype=np.float32).reshape(-1, 18).tofile(derived_dirs['raw'] / f'radar_{key}.pcd.bin')
         np.asarray(bev_rows, dtype=np.float32).reshape(-1, 7).tofile(derived_dirs['bev'] / f'radar_{key}.pcd.bin')
@@ -411,6 +492,7 @@ def prepare(config: dict, config_dir: Path, image_mode: str, dry_run: bool, max_
             'radar_pv_filename': f'{key}.png', 'depth_filename': f'{key}.png',
         }
         info = {
+            'case_id': case_id,
             'scene_name': f'roadside_{scene_id}', 'scene_token': f'scene_token_{scene_id}',
             'sample_token': key, 'timestamp': timestamp, 'frame_id': frame,
             'cam_infos': {'CAM_FRONT': camera},
@@ -425,49 +507,53 @@ def prepare(config: dict, config_dir: Path, image_mode: str, dry_run: bool, max_
         infos.append(info)
         infos_by_split[split_name].append(info)
         summary.append({'raw_frame': raw_frame, 'frame': frame, 'split': split_name,
-                        'gt': len(annotations), 'radar_raw': len(points_by_frame[raw_frame]),
+                        'gt': len(annotations), 'visibility': frame_visibility,
+                        'radar_raw': len(points_by_frame.get(raw_frame, [])),
                         'radar_bev': len(bev_rows), 'radar_pv': len(pv_rows)})
         print(f'[OK] split={split_name} raw/frame={raw_frame}/{frame}: '
-              f'GT={len(annotations)}, radar BEV/PV={len(bev_rows)}/{len(pv_rows)}')
+              f'GT={len(annotations)} (excluded visibility={frame_visibility["excluded"]}), '
+              f'radar BEV/PV={len(bev_rows)}/{len(pv_rows)}')
 
-    observed = np.asarray(train_pv_signal_values, dtype=np.float64)
-    if observed.size < 2:
-        raise ValueError('Training split has fewer than two radar PV points; cannot normalize the signal channel.')
-    observed_mean = float(observed.mean())
-    observed_std = float(observed.std(ddof=0))
-    if not np.isfinite(observed_std) or observed_std <= 0:
-        raise ValueError('Prepared radar PV signal has zero/invalid standard deviation.')
     signal_config = calibration['radar']['signal_feature']
-    if signal_config['normalization'] == 'auto_train':
-        effective_mean, effective_std = observed_mean, observed_std
+    if signal_feature_type == 'none':
+        signal_stats = {
+            'feature_type': 'none', 'normalization': 'none', 'channel_value': 0.0,
+            'source_points': 'disabled', 'config_fingerprint': radar_signal_config_fingerprint(config),
+        }
+        print('[RADAR SIGNAL] disabled; signal channel fixed to zero; no SNR column/statistics used.')
     else:
-        effective_mean = float(signal_config['mean'])
-        effective_std = float(signal_config['std'])
-    signal_stats = {
-        'schema_version': 1,
-        'scene_id': scene_id,
-        'feature_type': signal_config['type'],
-        'normalization': signal_config['normalization'],
-        'population_std_ddof': 0,
-        'source_points': 'prepared_train_radar_pv_points',
-        'count': int(observed.size),
-        'mean': effective_mean,
-        'std': effective_std,
-        'observed_mean': observed_mean,
-        'observed_std': observed_std,
-        'observed_min': float(observed.min()),
-        'observed_max': float(observed.max()),
-        'prepared_frame_count': len(infos),
-        'prepared_split_counts': {name: len(values) for name, values in infos_by_split.items()},
-        'config_fingerprint': radar_signal_config_fingerprint(config),
-    }
-    stats_path = data_root / signal_config['stats_filename']
-    with stats_path.open('w', encoding='utf-8') as handle:
-        json.dump(signal_stats, handle, ensure_ascii=False, indent=2)
-    print(
-        f'[RADAR SIGNAL] type={signal_config["type"]}; '
-        f'mode={signal_config["normalization"]}; train PV n={observed.size}; '
-        f'mean={effective_mean:.9g}; std={effective_std:.9g}; saved={stats_path}')
+        observed = np.asarray(train_pv_signal_values, dtype=np.float64)
+        observed_mean = float(observed.mean()) if observed.size else None
+        observed_std = float(observed.std(ddof=0)) if observed.size else None
+        observed_min = float(observed.min()) if observed.size else None
+        observed_max = float(observed.max()) if observed.size else None
+        if signal_config['normalization'] == 'auto_train':
+            if observed.size < 2:
+                raise ValueError('Training split has fewer than two radar PV signal points.')
+            if not np.isfinite(observed_std) or observed_std <= 0:
+                raise ValueError('Prepared radar PV signal has zero/invalid standard deviation.')
+            effective_mean, effective_std = observed_mean, observed_std
+        else:
+            effective_mean = float(signal_config['mean'])
+            effective_std = float(signal_config['std'])
+        signal_stats = {
+            'schema_version': 1, 'scene_id': scene_id,
+            'feature_type': signal_config['type'], 'normalization': signal_config['normalization'],
+            'population_std_ddof': 0, 'source_points': 'prepared_train_radar_pv_points',
+            'count': int(observed.size), 'mean': effective_mean, 'std': effective_std,
+            'observed_mean': observed_mean, 'observed_std': observed_std,
+            'observed_min': observed_min, 'observed_max': observed_max,
+            'prepared_frame_count': len(infos),
+            'prepared_split_counts': {name: len(values) for name, values in infos_by_split.items()},
+            'config_fingerprint': radar_signal_config_fingerprint(config),
+        }
+        stats_path = data_root / signal_config['stats_filename']
+        with stats_path.open('w', encoding='utf-8') as handle:
+            json.dump(signal_stats, handle, ensure_ascii=False, indent=2)
+        print(
+            f'[RADAR SIGNAL] type={signal_config["type"]}; '
+            f'mode={signal_config["normalization"]}; train PV n={observed.size}; '
+            f'mean={effective_mean:.9g}; std={effective_std:.9g}; saved={stats_path}')
 
     pkl_path = data_root / output['info_pkl_name']
     with pkl_path.open('wb') as handle:
@@ -480,8 +566,16 @@ def prepare(config: dict, config_dir: Path, image_mode: str, dry_run: bool, max_
                 pickle.dump(split_infos, handle)
             split_pkl_paths[name] = str(split_path)
     manifest_path = data_root / f'{scene_id}_prepare_manifest.json'
+    visibility_filter = list(EXCLUDED_ANNOTATION_VISIBILITY)
+    print('[VISIBILITY] exclude=' + ','.join(visibility_filter) + '; '
+          f"full={visibility_totals['full']}, partial={visibility_totals['partial']}, "
+          f"none={visibility_totals['none']}, missing={visibility_totals['missing']}; "
+          f"excluded={visibility_totals['excluded']}, retained={visibility_totals['kept']}")
     with manifest_path.open('w', encoding='utf-8') as handle:
         json.dump({'scene_id': scene_id, 'config': config, 'prepared_frames': summary,
+                   'frame_selection_policy': FRAME_SELECTION_POLICY,
+                   'visibility_filter': visibility_filter,
+                   'visibility_statistics': visibility_totals,
                    'radar_signal_statistics': signal_stats,
                    'radar_coordinate_mode': radar_coordinate_mode,
                    'geometry': (
@@ -494,137 +588,355 @@ def prepare(config: dict, config_dir: Path, image_mode: str, dry_run: bool, max_
           f'manifest={manifest_path}')
 
 
-def _prompt(prompt: str, default: str | None = None) -> str:
-    suffix = f' [{default}]' if default is not None else ''
-    answer = input(f'{prompt}{suffix}: ').strip()
-    return answer if answer else (default if default is not None else '')
-
-
-def _prompt_float(prompt: str, default: float | None = None) -> float:
-    while True:
-        try:
-            return float(_prompt(prompt, None if default is None else str(default)))
-        except ValueError:
-            print('Please enter a numeric value.')
-
-
-def init_interactive(output_path: Path) -> None:
-    """Collect one static-scene calibration manifest without touching raw data."""
-    print('Static roadside scene setup. Coordinate convention is fixed to:')
-    print('  world=[forward, left, up]; Angle positive=left.')
-    scene_id = _prompt('scene_id', 'new_scene')
-    radar_csv = _prompt('Radar CSV path (Frame,Range,Angle,Speed,SNR)')
-    image_dir = _prompt('Image directory')
-    annotation_dir = _prompt('Per-frame annotation JSON directory')
-    output_path = output_path.expanduser().resolve()
-    data_root_default = os.path.relpath(
-        PROJECT_ROOT / 'data' / 'prepared' / scene_id, output_path.parent)
-    output_root_default = os.path.relpath(
-        PROJECT_ROOT / 'outputs' / 'scenes' / scene_id, output_path.parent)
-    data_root = _prompt('Output data_root (relative paths use the config directory)', data_root_default)
-    fx, fy = _prompt_float('Camera fx (pixels)'), _prompt_float('Camera fy (pixels)')
-    cx, cy = _prompt_float('Camera cx (pixels)'), _prompt_float('Camera cy (pixels)')
-    image_width, image_height = int(_prompt_float('Image width')), int(_prompt_float('Image height'))
-    print('Enter the static world_to_camera 4x4 matrix, one comma-separated row at a time.')
-    extrinsics = []
-    for index in range(4):
-        while True:
-            try:
-                row = [float(value.strip()) for value in _prompt(f'row {index}').split(',')]
-                if len(row) != 4:
-                    raise ValueError
-                extrinsics.append(row)
-                break
-            except ValueError:
-                print('Enter exactly four comma-separated numbers.')
-    coordinate_convention = _prompt(
-        'Camera coordinate convention (1=forward,left,up / 2=right,down,forward)', '1')
-    if coordinate_convention == '1':
-        coordinate_convention = 'world_forward_left_up__camera_forward_left_up'
-    elif coordinate_convention == '2':
-        coordinate_convention = 'world_forward_left_up__camera_right_down_forward'
-    else:
-        raise ValueError('Choose 1 or 2 for the camera coordinate convention.')
-    ground_z = _prompt_float('Ground z in raw world coordinates (m)', -30.0)
-    radar_x, radar_y = _prompt_float('Radar world x (m)', 0.0), _prompt_float('Radar world y (m)', 0.0)
-    radar_height = _prompt_float('Radar height above ground (m)')
-    radar_yaw = _prompt_float('Radar yaw from world +x, CCW/left positive (deg)', 0.0)
-    return_height = _prompt_float('Assumed radar return height above ground (m)', 0.0)
-    config = {
-        'schema_version': 2, 'scene_id': scene_id,
-        'inputs': {'radar_csv': radar_csv, 'image_dir': image_dir, 'annotation_dir': annotation_dir,
-                   'image_filename_template': '{frame}.png', 'annotation_filename_template': '{frame}.json'},
-        'output': {'data_root': data_root, 'info_pkl_name': f'nuscenes_infos_{scene_id}_all.pkl',
-                   'output_root': output_root_default},
-        'calibration': {
-            'coordinate_convention': coordinate_convention,
-            'ground_z_world_m': ground_z,
-            'camera': {'intrinsics': {'fx': fx, 'fy': fy, 'cx': cx, 'cy': cy},
-                       'image_width': image_width, 'image_height': image_height,
-                       'world_to_camera_4x4': extrinsics},
-            'radar': {'position_world_xy_m': [radar_x, radar_y], 'height_above_ground_m': radar_height,
-                      'yaw_deg': radar_yaw, 'return_height_above_ground_m': return_height,
-                      'range_type': 'slant', 'angle_type': 'horizontal_azimuth',
-                      'angle_unit': 'degree', 'angle_positive': 'left', 'speed_type': 'radial',
-                      'signal_feature': {'type': 'snr', 'normalization': 'auto_train'}},
-        },
-        'bev': {'x_bound_m': [0.0, 192.0], 'y_bound_m': [-40.0, 40.0], 'cell_size_m': 0.4},
-        'annotations': {'category_name': 'vehicle.car', 'size_order': 'length_width_height',
-                        'translation_is_ground_contact': True},
-        'model': {'input_size_hw': [512, 1408], 'depth_bound_m': [2.0, 242.0, 2.0],
-                  'z_bound_m': [-5.0, 3.0]},
-        'training': {'epochs': 100, 'batch_size': 1, 'learning_rate': 5e-5,
-                     'weight_decay': 1e-4, 'init_checkpoint': None},
-        'evaluation': {'score_threshold': 0.35, 'match_distance_m': 2.0,
-                       'visualizations': True},
-        'timestamp_start_us': 1700000000000000, 'timestamp_step_us': 100000,
+def _case_config(config: dict, config_dir: Path, case: dict, index: int,
+                 temporary_root: Path) -> dict:
+    """Build an isolated single-case config while retaining shared calibration/model settings."""
+    child = copy.deepcopy(config)
+    parent_inputs = config['inputs']
+    child_scene_id = f'{config["scene_id"]}_{case["case_id"]}'
+    child['scene_id'] = child_scene_id
+    child['case_id'] = str(case['case_id'])
+    child['inputs'] = {
+        key: case.get(key, parent_inputs.get(key))
+        for key in ('radar_csv', 'image_dir', 'annotation_dir')
     }
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open('w', encoding='utf-8') as handle:
-        json.dump(config, handle, ensure_ascii=False, indent=2)
-    print(f'[OK] Wrote {output_path}. Run validate before prepare.')
+    child['inputs'].update({
+        'radar_coordinate_mode': parent_inputs.get('radar_coordinate_mode', 'without_xy'),
+        'radar_xy_y_positive': parent_inputs.get('radar_xy_y_positive', 'left'),
+        'radar_columns': copy.deepcopy(parent_inputs['radar_columns']),
+        'image_filename_template': case.get(
+            'image_filename_template', parent_inputs.get('image_filename_template', '{frame}.png')),
+        'annotation_filename_template': case.get(
+            'annotation_filename_template', parent_inputs.get('annotation_filename_template', '{frame}.json')),
+        'frame_id_offset': int(case.get('frame_id_offset', parent_inputs.get('frame_id_offset', 0))),
+    })
+    # Relative case paths remain relative to the original scene config, not this temporary config.
+    for key in ('radar_csv', 'image_dir', 'annotation_dir'):
+        child['inputs'][key] = str(_config_path(config_dir, child['inputs'][key]))
+    if config['dataset_split']['strategy'] == 'within_case_chronological':
+        child['dataset_split'] = copy.deepcopy(config['dataset_split'])
+    else:
+        child['dataset_split'] = {'strategy': 'none'}
+    child['output']['data_root'] = str(temporary_root / child_scene_id)
+    child['output']['info_pkl_name'] = f'{child_scene_id}_all.pkl'
+    child['output']['info_pkl_names'] = {
+        name: f'{child_scene_id}_{name}.pkl' for name in ('train', 'val', 'test')
+    }
+    # Individual child runs only collect raw moments; final auto_train parameters
+    # are calculated below from train cases only.
+    signal = child['calibration']['radar']['signal_feature']
+    if signal['type'] != 'none':
+        signal['normalization'] = 'manual'
+        signal.setdefault('mean', 0.0)
+        signal.setdefault('std', 1.0)
+    # Keep case timelines distinct for downstream tools that inspect timestamps.
+    child['timestamp_start_us'] = int(config.get('timestamp_start_us', 1700000000000000)) + index * 10**12
+    return child
 
 
-def main() -> None:
+def _seed_reused_case_images(config: dict, config_dir: Path, case_root: Path,
+                             data_root: Path, max_frames: int | None,
+                             create_links: bool = True) -> None:
+    """For image-mode=none, link already prepared images into the temporary case workspace."""
+    inputs = config['inputs']
+    radar_csv = _config_path(config_dir, inputs['radar_csv'])
+    points_by_frame = load_radar_csv(
+        radar_csv, inputs['radar_columns'], inputs.get('radar_coordinate_mode', 'without_xy'),
+        config['calibration']['radar']['signal_feature']['type'])
+    offset = int(inputs.get('frame_id_offset', 0))
+    image_dir = _config_path(config_dir, inputs['image_dir'])
+    annotation_dir = _config_path(config_dir, inputs['annotation_dir'])
+    image_template = inputs.get('image_filename_template', '{frame}.png')
+    annotation_template = inputs.get('annotation_filename_template', '{frame}.json')
+    camera_dir = case_root / 'samples' / 'CAM_FRONT'
+    frames = _paired_raw_frames(points_by_frame, image_dir, annotation_dir,
+                                image_template, annotation_template, offset)
+    for raw_frame in frames[:max_frames]:
+        frame = raw_frame + offset
+        source_image = image_dir / _frame_name(image_template, frame)
+        key = f'{config["scene_id"]}_{frame:06d}'
+        prepared_image = data_root / 'samples' / 'CAM_FRONT' / f'{key}{source_image.suffix.lower()}'
+        if not prepared_image.is_file():
+            raise FileNotFoundError(
+                f'--image-mode none requires an already prepared image: {prepared_image}. '
+                'Run prepare once with --image-mode symlink or copy first.')
+        if prepared_image.is_symlink():
+            matches_source = prepared_image.resolve() == source_image.resolve()
+        else:
+            matches_source = filecmp.cmp(prepared_image, source_image, shallow=False)
+        if not matches_source:
+            raise ValueError(
+                f'Existing prepared image does not match case {config.get("case_id", config["scene_id"])} '
+                f'frame {frame}: {prepared_image}. Use a fresh data_root or re-prepare with '
+                '`--image-mode symlink`/`copy`.')
+        if create_links:
+            camera_dir.mkdir(parents=True, exist_ok=True)
+            target = camera_dir / prepared_image.name
+            if not target.exists() and not target.is_symlink():
+                target.symlink_to(prepared_image.resolve())
+
+
+def _merge_case_tree(source: Path, destination: Path, *, protect_existing: bool = False) -> None:
+    """Merge generated files, treating identical symlink/image outputs as idempotent."""
+    destination.mkdir(parents=True, exist_ok=True)
+    for source_item in source.iterdir():
+        target = destination / source_item.name
+        if source_item.is_dir() and not source_item.is_symlink():
+            if target.exists() and not target.is_dir():
+                raise FileExistsError(f'Cannot merge directory over non-directory: {target}')
+            _merge_case_tree(source_item, target, protect_existing=protect_existing)
+            continue
+        if source_item.is_symlink():
+            source_target = source_item.resolve()
+            if target.is_symlink() and target.resolve() == source_target:
+                continue
+            if target.exists() or target.is_symlink():
+                raise FileExistsError(f'Existing prepared image points elsewhere: {target}')
+            target.symlink_to(source_target)
+            continue
+        if protect_existing and target.is_file():
+            if filecmp.cmp(source_item, target, shallow=False):
+                continue
+            raise FileExistsError(
+                f'Existing prepared image differs from source: {target}. '
+                'Choose a fresh data_root or remove the stale prepared image explicitly.')
+        if target.exists() and target.is_dir():
+            raise FileExistsError(f'Cannot merge file over directory: {target}')
+        shutil.copy2(source_item, target)
+
+
+def _merge_case_signal_statistics(case_stats: list[tuple[str, str, dict]], signal_config: dict) -> dict:
+    """Pool signal moments using training cases only; cases are never frame-split."""
+    selected = [(case_id, stats) for case_id, split, stats in case_stats if split == 'train']
+    count = sum(int(stats['count']) for _, stats in selected)
+    nonempty = [(case_id, stats) for case_id, stats in selected if int(stats['count']) > 0]
+    if signal_config['normalization'] == 'auto_train':
+        if count < 2 or not nonempty:
+            raise ValueError('Training cases contain fewer than two radar PV signal points.')
+        mean = sum(int(stats['count']) * float(stats['observed_mean'])
+                   for _, stats in nonempty) / count
+        variance = sum(
+            int(stats['count']) * (
+                float(stats['observed_std']) ** 2 + (float(stats['observed_mean']) - mean) ** 2)
+            for _, stats in nonempty
+        ) / count
+        std = float(np.sqrt(max(variance, 0.0)))
+        if not np.isfinite(std) or std <= 0:
+            raise ValueError('Training-case radar PV signal has zero/invalid standard deviation.')
+        effective_mean, effective_std = float(mean), std
+    else:
+        effective_mean = float(signal_config['mean'])
+        effective_std = float(signal_config['std'])
+    observed_mean = (
+        sum(int(stats['count']) * float(stats['observed_mean']) for _, stats in nonempty) / count
+        if count else None)
+    observed_min = min((stats['observed_min'] for _, stats in nonempty), default=None)
+    observed_max = max((stats['observed_max'] for _, stats in nonempty), default=None)
+    return {
+        'count': count, 'mean': effective_mean, 'std': effective_std,
+        'observed_mean': observed_mean,
+        'observed_std': (float(np.sqrt(sum(
+            int(stats['count']) * (float(stats['observed_std']) ** 2 +
+                                   (float(stats['observed_mean']) - observed_mean) ** 2)
+            for _, stats in nonempty) / count)) if count else None),
+        'observed_min': observed_min, 'observed_max': observed_max,
+        'train_cases': [case_id for case_id, _ in selected],
+    }
+
+
+def prepare(config: dict, config_dir: Path, image_mode: str, dry_run: bool,
+            max_frames: int | None) -> None:
+    if max_frames is not None and max_frames < 1:
+        raise ValueError('--max-frames must be positive when specified.')
+    if not dry_run:
+        data_root = _config_path(config_dir, config['output']['data_root'])
+        filenames = [config['output']['info_pkl_name'],
+                     *config['output'].get('info_pkl_names', {}).values(),
+                     f'{config["scene_id"]}_prepare_manifest.json']
+        conflicts = [data_root / name for name in filenames
+                     if (data_root / name).exists() or (data_root / name).is_symlink()]
+        if conflicts:
+            raise FileExistsError(
+                f'Prepared index/manifest already exists: {conflicts[0]}. '
+                'Use a new output.data_root; existing data will not be overwritten.')
+    cases = config['inputs'].get('cases')
+    if cases is None:
+        _prepare_single(config, config_dir, image_mode, dry_run, max_frames)
+        return
+
+    data_root = _config_path(config_dir, config['output']['data_root'])
+    split_strategy = config['dataset_split']['strategy']
+    print(f'[multi-case] cases={len(cases)}; split={split_strategy}; '
+          f'max-frames-per-case={max_frames if max_frames is not None else "all"}')
+    if dry_run:
+        for index, case in enumerate(cases):
+            temporary_root = Path(tempfile.gettempdir()) / 'crn_scene_dry_run'
+            child = _case_config(config, config_dir, case, index, temporary_root)
+            print(f'[case={case["case_id"]}] assigned split={case["split"]}')
+            if image_mode == 'none':
+                _seed_reused_case_images(
+                    child, config_dir, temporary_root / child['scene_id'], data_root,
+                    max_frames, create_links=False)
+            _prepare_single(child, config_dir, image_mode, True, max_frames)
+        print('[DRY RUN PASS] All cases passed; no files were written.')
+        return
+
+    data_root.mkdir(parents=True, exist_ok=True)
+    all_infos, infos_by_split = [], {name: [] for name in ('train', 'val', 'test')}
+    prepared_frames, case_stats, case_frame_counts, case_split_counts = [], [], {}, {}
+    visibility_totals = {'full': 0, 'partial': 0, 'none': 0, 'missing': 0,
+                         'excluded': 0, 'kept': 0}
+    with tempfile.TemporaryDirectory(prefix='crn_multi_case_') as temporary_dir:
+        temporary_root = Path(temporary_dir)
+        for index, case in enumerate(cases):
+            case_id, case_split = case['case_id'], case['split']
+            child = _case_config(config, config_dir, case, index, temporary_root)
+            print(f'[case={case_id}] assigned split={case_split}')
+            case_root = Path(child['output']['data_root'])
+            if image_mode == 'none':
+                _seed_reused_case_images(child, config_dir, case_root, data_root, max_frames)
+            _prepare_single(child, config_dir, image_mode, False, max_frames)
+            with (case_root / child['output']['info_pkl_name']).open('rb') as handle:
+                case_infos = pickle.load(handle)
+            signal_disabled = (
+                config['calibration']['radar']['signal_feature']['type'] == 'none')
+            if not signal_disabled:
+                with (case_root / config['calibration']['radar']['signal_feature']['stats_filename']).open(
+                        encoding='utf-8') as handle:
+                    stats = json.load(handle)
+            if split_strategy == 'within_case_chronological':
+                case_infos_by_split = {}
+                for split_name in ('train', 'val', 'test'):
+                    split_path = case_root / child['output']['info_pkl_names'][split_name]
+                    with split_path.open('rb') as handle:
+                        case_infos_by_split[split_name] = pickle.load(handle)
+                if not signal_disabled:
+                    case_stats.append((case_id, 'train', stats))
+            else:
+                case_infos_by_split = {case_split: case_infos}
+                if not signal_disabled:
+                    case_stats.append((case_id, case_split, stats))
+            case_frame_counts[case_id] = len(case_infos)
+            case_split_counts[case_id] = {
+                name: len(values) for name, values in case_infos_by_split.items()
+            }
+            all_infos.extend(case_infos)
+            for split_name, split_infos in case_infos_by_split.items():
+                infos_by_split[split_name].extend(split_infos)
+            manifest_file = case_root / f'{child["scene_id"]}_prepare_manifest.json'
+            case_manifest = json.loads(manifest_file.read_text(encoding='utf-8'))
+            case_visibility = case_manifest.get('visibility_statistics', {})
+            for name in visibility_totals:
+                visibility_totals[name] += int(case_visibility.get(name, 0))
+            for row in case_manifest['prepared_frames']:
+                prepared_frames.append({
+                    **row, 'case_id': case_id,
+                    'split': (row['split'] if split_strategy == 'within_case_chronological'
+                              else case_split),
+                })
+            if image_mode != 'none':
+                source, destination = case_root / 'samples' / 'CAM_FRONT', data_root / 'samples' / 'CAM_FRONT'
+                if source.exists():
+                    _merge_case_tree(source, destination, protect_existing=True)
+            for relative_dir in (
+                    'samples/RADAR_FRONT', 'radar_bev_filter', 'radar_pv_filter', 'depth_gt'):
+                source, destination = case_root / relative_dir, data_root / relative_dir
+                if source.exists():
+                    _merge_case_tree(source, destination)
+
+    if not infos_by_split['train']:
+        raise ValueError('No usable frames were prepared for the train cases.')
+    assigned_splits = ({'train', 'test'} if split_strategy == 'within_case_chronological'
+                       else {case['split'] for case in cases})
+    for split_name in sorted(assigned_splits - {'train'}):
+        if not infos_by_split[split_name]:
+            raise ValueError(
+                f'Cases are assigned to split=`{split_name}`, but no usable frames were prepared. '
+                'Check the radar frame IDs and matching image/annotation files.')
+    if config['training']['validate_during_training'] and not infos_by_split['val']:
+        raise ValueError('No usable frames were prepared for val cases, but training validation is enabled.')
+
+    output = config['output']
+    all_path = data_root / output['info_pkl_name']
+    with all_path.open('wb') as handle:
+        pickle.dump(all_infos, handle)
+    split_paths = {}
+    for split_name, split_infos in infos_by_split.items():
+        split_path = data_root / output['info_pkl_names'][split_name]
+        with split_path.open('wb') as handle:
+            pickle.dump(split_infos, handle)
+        split_paths[split_name] = str(split_path)
+
+    signal_config = config['calibration']['radar']['signal_feature']
+    if signal_config['type'] == 'none':
+        signal_stats = {
+            'feature_type': 'none', 'normalization': 'none', 'channel_value': 0.0,
+            'source_points': 'disabled', 'config_fingerprint': radar_signal_config_fingerprint(config),
+        }
+    else:
+        pooled = _merge_case_signal_statistics(case_stats, signal_config)
+        signal_stats = {
+            'schema_version': 1, 'scene_id': config['scene_id'],
+            'feature_type': signal_config['type'], 'normalization': signal_config['normalization'],
+            'population_std_ddof': 0, 'source_points': 'prepared_train_radar_pv_points',
+            **pooled, 'prepared_frame_count': len(all_infos),
+            'prepared_split_counts': {name: len(values) for name, values in infos_by_split.items()},
+            'config_fingerprint': radar_signal_config_fingerprint(config),
+        }
+        stats_path = data_root / signal_config['stats_filename']
+        stats_path.write_text(json.dumps(signal_stats, ensure_ascii=False, indent=2), encoding='utf-8')
+    manifest = {
+        'scene_id': config['scene_id'], 'config': config,
+        'frame_selection_policy': FRAME_SELECTION_POLICY,
+        'visibility_filter': list(EXCLUDED_ANNOTATION_VISIBILITY),
+        'visibility_statistics': visibility_totals,
+        'dataset_split_strategy': split_strategy,
+        'case_splits': {case['case_id']: case['split'] for case in cases},
+        'case_frame_counts': case_frame_counts, 'case_split_counts': case_split_counts,
+        'prepared_frames': prepared_frames,
+        'radar_signal_statistics': signal_stats,
+        'radar_coordinate_mode': config['inputs'].get('radar_coordinate_mode', 'without_xy'),
+    }
+    manifest_path = data_root / f'{config["scene_id"]}_prepare_manifest.json'
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+    print('[multi-case summary] ' + ', '.join(
+        f'{name}={len(values)}' for name, values in infos_by_split.items()))
+    print('[VISIBILITY] exclude=' + ','.join(manifest['visibility_filter']) + '; '
+          f"full={visibility_totals['full']}, partial={visibility_totals['partial']}, "
+          f"none={visibility_totals['none']}, missing={visibility_totals['missing']}; "
+          f"excluded={visibility_totals['excluded']}, retained={visibility_totals['kept']}")
+    if signal_config['type'] == 'none':
+        print('[RADAR SIGNAL] disabled; signal channel fixed to zero; no signal statistics required.')
+    else:
+        print(f'[RADAR SIGNAL] normalization={signal_config["normalization"]}; '
+              f'train PV n={pooled["count"]}; mean={pooled["mean"]:.9g}; std={pooled["std"]:.9g}')
+    print(f'[DONE] cases={len(cases)}; frames={len(all_infos)}; all_pkl={all_path}; '
+          f'split_pkls={split_paths}; manifest={manifest_path}')
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest='command', required=True)
-    init_parser = subparsers.add_parser('init', help='Interactively collect calibration into a JSON manifest.')
-    init_parser.add_argument('--interactive', action='store_true', help='Required safety flag for terminal prompts.')
-    init_parser.add_argument('--output', type=Path, required=True)
-    validate_parser = subparsers.add_parser('validate', help='Validate paths and geometry without writes.')
+    validate_parser = subparsers.add_parser('validate', help='Check raw paths and geometry without writes.')
     validate_parser.add_argument('--config', type=Path, required=True)
-    prepare_parser = subparsers.add_parser('prepare', help='Create CRN input files from a validated manifest.')
+    prepare_parser = subparsers.add_parser(
+        'prepare', aliases=['run'], help='Prepare model data without a wizard or automatic preview.')
     prepare_parser.add_argument('--config', type=Path, required=True)
-    prepare_parser.add_argument('--image-mode', choices=('symlink', 'copy', 'none'), default='symlink',
-                                help='How output data_root obtains camera images (default: symlink).')
-    prepare_parser.add_argument('--dry-run', action='store_true', help='Validate all selected frames without writes.')
-    prepare_parser.add_argument('--max-frames', type=int, default=None, help='Prepare only first N radar frames.')
-    run_parser = subparsers.add_parser(
-        'run', help='One command: read-only preflight, then prepare the requested scene data.')
-    run_parser.add_argument('--config', type=Path, required=True)
-    run_parser.add_argument('--image-mode', choices=('symlink', 'copy', 'none'), default='symlink')
-    run_parser.add_argument('--preflight-frames', type=int, default=2,
-                            help='How many initial frames to validate before writes (default: 2).')
-    run_parser.add_argument('--max-frames', type=int, default=None,
-                            help='Prepare only first N frames after preflight; default prepares all frames.')
-    args = parser.parse_args()
-    if args.command == 'init':
-        if not args.interactive:
-            parser.error('init requires --interactive because it prompts for calibration values.')
-        init_interactive(args.output)
-    else:
-        config, config_dir = load_config(args.config)
-        if args.command == 'validate':
-            print(f'[PASS] scene={config["scene_id"]}; manifest, input paths and static calibration are valid.')
-        elif args.command == 'prepare':
-            prepare(config, config_dir, args.image_mode, args.dry_run, args.max_frames)
-        else:  # run
-            if args.preflight_frames <= 0:
-                raise ValueError('--preflight-frames must be positive.')
-            print(f'[RUN] preflight first {args.preflight_frames} frame(s); no files will be written during preflight.')
-            prepare(config, config_dir, args.image_mode, dry_run=True, max_frames=args.preflight_frames)
-            print('[RUN] preflight passed; starting requested preprocessing.')
-            prepare(config, config_dir, args.image_mode, dry_run=False, max_frames=args.max_frames)
+    prepare_parser.add_argument('--image-mode', choices=('symlink', 'copy', 'none'), default='symlink')
+    prepare_parser.add_argument('--dry-run', action='store_true', help='Check selected frames without writes.')
+    prepare_parser.add_argument('--max-frames', type=int, default=None, help='First N paired frames per case.')
+    return parser
+
+
+def main(argv=None) -> None:
+    args = build_parser().parse_args(argv)
+    config, config_dir = load_config(args.config)
+    if args.command == 'validate':
+        print(f'[PASS] scene={config["scene_id"]}; paths and static geometry are valid.')
+        return
+    if args.command == 'run':
+        print('[INFO] run is a compatibility alias for prepare; no automatic preflight is performed.')
+    prepare(config, config_dir, args.image_mode, args.dry_run, args.max_frames)
 
 
 if __name__ == '__main__':

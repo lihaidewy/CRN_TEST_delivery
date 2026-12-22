@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -270,3 +272,4 @@ class PtsBackbone(nn.Module):
         if self.return_occupancy:
             ret_occupancy = torch.cat(occupancy_list, 1)
         return ret_context, ret_occupancy, self.times
+

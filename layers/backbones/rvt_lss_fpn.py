@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import torch
 import torch.nn as nn
 from torch.cuda.amp.autocast_mode import autocast
@@ -453,3 +455,4 @@ class RVTLSSFPN(BaseLSSFPN):
             return torch.stack(ret_feature_list, 1), key_frame_res[1], self.times
         else:
             return torch.stack(ret_feature_list, 1), self.times
+

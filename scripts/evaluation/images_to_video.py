@@ -12,48 +12,52 @@ import cv2
 # ---------------------------------------------------------------------------
 # User-editable settings
 # ---------------------------------------------------------------------------
-# Add or edit a pair here for another evaluation run.
-JOBS = (
-    (
-        Path("outputs/evaluation/S3M_moderate/visualizations"),
-        Path("outputs/evaluation/S3M_moderate/S3M_moderate_1080p.mp4"),
-    ),
-    (
-        Path("outputs/evaluation/S3S_heavy/visualizations"),
-        Path("outputs/evaluation/S3S_heavy/S3S_heavy_1080p.mp4"),
-    ),
-)
+# 在这里填写目标电脑上的完整路径；每个 case 自动输出一个视频。
+INPUT_DIR = Path("/home/wy666/CRN_TEST_delivery/outputs/evaluation/test_run1/visualizations")
+OUTPUT_DIR = Path("/home/wy666/CRN_TEST_delivery/outputs/evaluation/test_run1/videos")
 FPS = 10
-# 保留所有帧，缩放到 1080p，以压缩体积但不缩短视频时长。
+# 默认保留全部已有图片；不填补缺帧，视频时长为输出帧数 / FPS。
 FRAME_STRIDE = 1
 OUTPUT_SIZE = (1920, 1080)  # (width, height); use None to retain source resolution.
 OVERWRITE = False
 # ---------------------------------------------------------------------------
 
-FRAME_PATTERN = re.compile(r"^(?:predict_)?frame_(\d+)\.(?:jpg|jpeg|png)$", re.IGNORECASE)
+FRAME_PATTERN = re.compile(
+    r"^(?:(?P<case_id>.+)_)?frame_(?P<frame>-?\d+)\.(?:jpg|jpeg|png)$",
+    re.IGNORECASE)
 
 
-def collect_frames(input_dir: Path) -> list[tuple[int, Path]]:
-    frames = []
-    for path in input_dir.iterdir():
-        match = FRAME_PATTERN.match(path.name)
-        if match:
-            frames.append((int(match.group(1)), path))
-    return sorted(frames, key=lambda item: item[0])
-
-
-def convert(input_dir: Path, output_video: Path) -> None:
+def collect_frames(input_dir: Path) -> dict[str | None, list[tuple[int, Path]]]:
+    """Group by case first; repeated numeric frames in different cases are valid."""
     if not input_dir.is_dir():
         raise FileNotFoundError(f"Input directory does not exist: {input_dir}")
+    groups = {}
+    seen = set()
+    for path in sorted(input_dir.iterdir()):
+        if not path.is_file():
+            continue
+        match = FRAME_PATTERN.match(path.name)
+        if match:
+            case_id, frame = match.group('case_id'), int(match.group('frame'))
+            key = (case_id, frame)
+            if key in seen:
+                raise ValueError(f"Duplicate frame for case={case_id!r}: {frame}")
+            seen.add(key)
+            groups.setdefault(case_id, []).append((frame, path))
+    return {case_id: sorted(frames, key=lambda item: item[0])
+            for case_id, frames in groups.items()}
+
+
+def convert(frames: list[tuple[int, Path]], output_video: Path) -> None:
+    """Encode one case only; input frames are already numerically sorted."""
     if output_video.exists() and not OVERWRITE:
         raise FileExistsError(
             f"Output already exists: {output_video}\n"
             "Set OVERWRITE = True in this script to replace it."
         )
 
-    frames = collect_frames(input_dir)
     if not frames:
-        raise RuntimeError(f"No frame_<number>.jpg/png images found in {input_dir}")
+        raise RuntimeError("No frames to encode.")
     total_input_frames = len(frames)
     frames = frames[::FRAME_STRIDE]
 
@@ -62,6 +66,7 @@ def convert(input_dir: Path, output_video: Path) -> None:
         raise RuntimeError(f"Cannot read the first image: {frames[0][1]}")
     source_height, source_width = first.shape[:2]
     width, height = OUTPUT_SIZE if OUTPUT_SIZE is not None else (source_width, source_height)
+    output_video.parent.mkdir(parents=True, exist_ok=True)
     # mp4v is widely available through OpenCV and produces an MP4 readable by
     # PowerPoint and ordinary desktop players without requiring an ffmpeg CLI.
     writer = cv2.VideoWriter(
@@ -71,6 +76,7 @@ def convert(input_dir: Path, output_video: Path) -> None:
         (width, height),
     )
     if not writer.isOpened():
+        writer.release()
         raise RuntimeError("Cannot open the MP4 writer. Check OpenCV codec support.")
 
     try:
@@ -106,9 +112,20 @@ def main() -> None:
         raise ValueError("FPS must be positive.")
     if FRAME_STRIDE <= 0:
         raise ValueError("FRAME_STRIDE must be positive.")
-    for input_dir, output_video in JOBS:
-        print(f"\n[video] {input_dir} -> {output_video}")
-        convert(input_dir, output_video)
+    groups = collect_frames(INPUT_DIR)
+    if not groups:
+        raise RuntimeError(f"No case_id_frame_<number> or frame_<number> images found in {INPUT_DIR}")
+    jobs = [(case_id, frames, OUTPUT_DIR / f"{case_id if case_id is not None else 'frames'}.mp4")
+            for case_id, frames in groups.items()]
+    if len({path for _, _, path in jobs}) != len(jobs):
+        raise ValueError("Case names and legacy frame names produce conflicting video filenames.")
+    # Check every output before encoding the first case.
+    for _, _, path in jobs:
+        if path.exists() and not OVERWRITE:
+            raise FileExistsError(f"Output already exists: {path}; use a new OUTPUT_DIR.")
+    for case_id, frames, output_video in jobs:
+        print(f"\n[video] case={case_id!r} | {INPUT_DIR} -> {output_video}")
+        convert(frames, output_video)
 
 
 if __name__ == "__main__":

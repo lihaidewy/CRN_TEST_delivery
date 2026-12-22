@@ -12,10 +12,12 @@ import hashlib
 import json
 import math
 import re
+import shlex
 from pathlib import Path
 from typing import Any, Iterable
 
 import numpy as np
+from scripts.data.frame_selection import FRAME_SELECTION_POLICY, discover_camera_frames, describe_camera_frames
 
 
 AXIS_FORWARD_LEFT_UP_TO_RIGHT_DOWN_FORWARD = np.array([
@@ -29,6 +31,8 @@ SUPPORTED_CAMERA_CONVENTIONS = {
     'world_forward_left_up__camera_forward_left_up',
     'world_forward_left_up__camera_right_down_forward',
 }
+ANNOTATION_VISIBILITY_VALUES = frozenset({'full', 'partial', 'none'})
+EXCLUDED_ANNOTATION_VISIBILITY = ('none',)
 
 
 def radar_signal_config_fingerprint(config: dict) -> str:
@@ -135,14 +139,14 @@ class SceneConfig:
         cfg.setdefault('training', {})
         cfg.setdefault('evaluation', {})
         cfg.setdefault('annotations', {})
+        inputs = cfg.setdefault('inputs', {})
         split = cfg.setdefault('dataset_split', {})
-        split.setdefault('strategy', 'none')
+        split.setdefault('strategy', 'by_case' if inputs.get('cases') else 'none')
         if split['strategy'] == 'chronological':
             split.setdefault('train_ratio', 0.7)
             split.setdefault('val_ratio', 0.2)
             split.setdefault('test_ratio', 0.1)
 
-        inputs = cfg.setdefault('inputs', {})
         inputs.setdefault('radar_coordinate_mode', 'without_xy')
         inputs.setdefault('radar_xy_y_positive', 'left')
         inputs.setdefault('image_filename_template', '{frame}.png')
@@ -150,7 +154,7 @@ class SceneConfig:
         inputs.setdefault('frame_id_offset', 0)
         inputs.setdefault('radar_columns', {
             'frame': 'Frame', 'range': 'Range', 'azimuth': 'Angle',
-            'radial_speed': 'Speed', 'snr': 'SNR',
+            'radial_speed': 'Speed',
         })
         inputs['radar_columns'].setdefault('x', 'X')
         inputs['radar_columns'].setdefault('y', 'Y')
@@ -172,15 +176,20 @@ class SceneConfig:
         radar.setdefault('speed_type', 'radial')
         radar.setdefault('return_height_above_ground_m', 0.0)
         signal_feature = radar.setdefault('signal_feature', {})
-        # Legacy configs used fixed RCS statistics. New SNR scenes should use
-        # auto_train, whose statistics are computed from prepared training PV
-        # points and then frozen for training/evaluation.
+        # New templates explicitly select `none`; configs predating this field
+        # retain the historical RCS normalization for backward compatibility.
         signal_feature.setdefault('type', 'rcs')
-        signal_feature.setdefault('normalization', 'manual')
+        signal_feature.setdefault(
+            'normalization', 'none' if signal_feature['type'] == 'none' else 'manual')
         signal_feature.setdefault('stats_filename', 'radar_signal_stats.json')
-        if signal_feature['normalization'] == 'manual':
+        if signal_feature['type'] == 'none':
+            signal_feature['normalization'] = 'none'
+        elif signal_feature['normalization'] == 'manual':
+            inputs['radar_columns'].setdefault('snr', 'SNR')
             signal_feature.setdefault('mean', 4.783)
             signal_feature.setdefault('std', 7.576)
+        elif signal_feature['type'] in ('rcs', 'snr'):
+            inputs['radar_columns'].setdefault('snr', 'SNR')
 
         cfg['annotations'].setdefault('category_name', 'vehicle.car')
         cfg['annotations'].setdefault('size_order', 'length_width_height')
@@ -263,6 +272,12 @@ class SceneConfig:
         """Return the effective, immutable signal normalization parameters."""
         signal = self.raw['calibration']['radar']['signal_feature']
         mode = signal['normalization']
+        if signal['type'] == 'none':
+            return {
+                'type': 'none', 'normalization': 'none',
+                'mean': 0.0, 'std': 1.0, 'count': 0,
+                'source': 'disabled_zero_channel',
+            }
         if mode == 'manual':
             return {
                 'type': signal['type'], 'normalization': mode,
@@ -279,7 +294,7 @@ class SceneConfig:
                 }
             raise FileNotFoundError(
                 f'Automatic radar-signal statistics do not exist: {path}. '
-                f'Run `python scripts/crn_scene.py prepare --config {self.path}` first.')
+                f'Run `python scripts/data/scene_preprocess_interface.py prepare --config {shlex.quote(str(self.path))}` first.')
         with path.open(encoding='utf-8') as handle:
             stats = json.load(handle)
         expected_fingerprint = radar_signal_config_fingerprint(self.raw)
@@ -377,13 +392,19 @@ class SceneConfig:
             raise ValueError('scene_id may contain only letters, digits and underscores.')
 
         inputs = _required(cfg, 'inputs', 'root')
-        for key in ('radar_csv', 'image_dir', 'annotation_dir'):
-            _required(inputs, key, 'inputs')
+        cases = inputs.get('cases')
+        if cases is None:
+            for key in ('radar_csv', 'image_dir', 'annotation_dir'):
+                _required(inputs, key, 'inputs')
+        elif not isinstance(cases, list) or not cases:
+            raise ValueError('inputs.cases must be a non-empty list.')
         radar_coordinate_mode = inputs.get('radar_coordinate_mode', 'without_xy')
         if radar_coordinate_mode not in ('with_xy', 'without_xy'):
             raise ValueError('inputs.radar_coordinate_mode must be `with_xy` or `without_xy`.')
         columns = inputs['radar_columns']
-        column_keys = ['frame', 'radial_speed', 'snr']
+        column_keys = ['frame', 'radial_speed']
+        if cfg['calibration']['radar']['signal_feature']['type'] != 'none':
+            column_keys.append('snr')
         column_keys += ['x', 'y'] if radar_coordinate_mode == 'with_xy' else ['range', 'azimuth']
         for key in column_keys:
             if not str(_required(columns, key, 'inputs.radar_columns')):
@@ -401,8 +422,66 @@ class SceneConfig:
                 raise ValueError(f'output.info_pkl_names.{name} must be a plain .pkl filename.')
 
         split = cfg['dataset_split']
-        if split['strategy'] not in ('none', 'chronological'):
-            raise ValueError('dataset_split.strategy must be `none` or `chronological`.')
+        valid_strategies = ('none', 'chronological', 'by_case', 'within_case_chronological')
+        if split['strategy'] not in valid_strategies:
+            raise ValueError(f'dataset_split.strategy must be one of {valid_strategies}.')
+        if split['strategy'] == 'by_case' and cases is None:
+            raise ValueError('dataset_split.strategy=`by_case` requires inputs.cases.')
+        if split['strategy'] == 'within_case_chronological' and cases is None:
+            raise ValueError('dataset_split.strategy=`within_case_chronological` requires inputs.cases.')
+        if cases is not None:
+            if split['strategy'] not in ('by_case', 'within_case_chronological'):
+                raise ValueError(
+                    'When inputs.cases is used, dataset_split.strategy must be `by_case` or '
+                    '`within_case_chronological`.')
+            case_ids = set()
+            case_splits = set()
+            source_path_owners: dict[tuple[str, Path], str] = {}
+            for index, case in enumerate(cases):
+                context = f'inputs.cases[{index}]'
+                if not isinstance(case, dict):
+                    raise ValueError(f'{context} must be an object.')
+                case_id = str(_required(case, 'case_id', context))
+                if not re.fullmatch(r'[A-Za-z0-9_]+', case_id):
+                    raise ValueError(f'{context}.case_id may contain only letters, digits and underscores.')
+                if case_id in case_ids:
+                    raise ValueError(f'Duplicate case_id {case_id!r} in inputs.cases.')
+                case_ids.add(case_id)
+                case_split = _required(case, 'split', context)
+                allowed_splits = (('train', 'val', 'test') if split['strategy'] == 'by_case'
+                                  else ('within_case',))
+                if case_split not in allowed_splits:
+                    expected = ', '.join(f'`{value}`' for value in allowed_splits)
+                    raise ValueError(f'{context}.split must be {expected}.')
+                case_splits.add(case_split)
+                for key in ('radar_csv', 'image_dir', 'annotation_dir'):
+                    value = _required(case, key, context)
+                    resolved_path = self.resolve(value)
+                    path_key = (key, resolved_path)
+                    previous_case = source_path_owners.get(path_key)
+                    if previous_case is not None:
+                        raise ValueError(
+                            f'{context}.{key} resolves to the same source path as '
+                            f'case `{previous_case}` ({resolved_path}); each case must use distinct data '
+                            'to avoid train/val/test leakage.')
+                    source_path_owners[path_key] = case_id
+                if 'frame_id_offset' in case:
+                    int(case['frame_id_offset'])
+            if split['strategy'] == 'by_case':
+                if 'train' not in case_splits:
+                    raise ValueError('inputs.cases must assign at least one case to split=`train`.')
+                if cfg['training']['validate_during_training'] and 'val' not in case_splits:
+                    raise ValueError('Training-time validation is enabled, but no case is assigned to `val`.')
+            else:
+                if cfg['training']['validate_during_training']:
+                    raise ValueError(
+                        'within_case_chronological creates train/test only; set '
+                        'training.validate_during_training=false.')
+                ratios = [float(split['train_ratio']), float(split['test_ratio'])]
+                if any(value <= 0 or value >= 1 for value in ratios):
+                    raise ValueError('within_case_chronological train/test ratios must be between 0 and 1.')
+                if not math.isclose(sum(ratios), 1.0, rel_tol=0.0, abs_tol=1e-9):
+                    raise ValueError('within_case_chronological train_ratio + test_ratio must equal 1.0.')
         if split['strategy'] == 'chronological':
             ratios = [float(split[f'{name}_ratio']) for name in ('train', 'val', 'test')]
             if any(value <= 0 or value >= 1 for value in ratios):
@@ -430,12 +509,15 @@ class SceneConfig:
         radar = _required(calibration, 'radar', 'calibration')
         _pair(_required(radar, 'position_world_xy_m', 'calibration.radar'),
               'calibration.radar.position_world_xy_m')
-        height_radar = _positive(_required(radar, 'height_above_ground_m', 'calibration.radar'),
-                                 'radar height_above_ground_m')
         return_height = float(radar['return_height_above_ground_m'])
-        if return_height < 0 or return_height >= height_radar:
-            raise ValueError('Radar return height must satisfy 0 <= return height < radar height.')
+        if return_height < 0:
+            raise ValueError('Radar return_height_above_ground_m must be non-negative.')
         if radar_coordinate_mode == 'without_xy':
+            height_radar = _positive(
+                _required(radar, 'height_above_ground_m', 'calibration.radar'),
+                'radar height_above_ground_m')
+            if return_height >= height_radar:
+                raise ValueError('For without_xy, return height must be below radar height.')
             if radar['range_type'] not in ('slant', 'horizontal'):
                 raise ValueError('calibration.radar.range_type must be `slant` or `horizontal`.')
             if radar['angle_type'] != 'horizontal_azimuth':
@@ -448,15 +530,19 @@ class SceneConfig:
             raise ValueError('This CRN input expects radial Doppler speed, not vehicle world velocity.')
         float(_required(radar, 'yaw_deg', 'calibration.radar'))
         signal_feature = radar['signal_feature']
-        if signal_feature['type'] not in ('rcs', 'snr'):
-            raise ValueError('calibration.radar.signal_feature.type must be `rcs` or `snr`.')
-        if signal_feature['normalization'] not in ('manual', 'auto_train'):
+        if signal_feature['type'] not in ('none', 'rcs', 'snr'):
+            raise ValueError('calibration.radar.signal_feature.type must be `none`, `rcs`, or `snr`.')
+        if signal_feature['type'] == 'none':
+            if signal_feature['normalization'] != 'none':
+                raise ValueError('Disabled radar signal_feature must use normalization=`none`.')
+        elif signal_feature['normalization'] not in ('manual', 'auto_train'):
             raise ValueError(
                 'calibration.radar.signal_feature.normalization must be `manual` or `auto_train`.')
-        stats_filename = str(signal_feature['stats_filename'])
-        if not stats_filename or Path(stats_filename).name != stats_filename:
-            raise ValueError('Radar signal stats_filename must be a plain filename.')
-        if signal_feature['normalization'] == 'manual':
+        if signal_feature['type'] != 'none':
+            stats_filename = str(signal_feature['stats_filename'])
+            if not stats_filename or Path(stats_filename).name != stats_filename:
+                raise ValueError('Radar signal stats_filename must be a plain filename.')
+        if signal_feature['type'] != 'none' and signal_feature['normalization'] == 'manual':
             signal_mean = float(_required(
                 signal_feature, 'mean', 'calibration.radar.signal_feature'))
             signal_std = float(_required(
@@ -563,12 +649,55 @@ class SceneConfig:
                 f'{farthest_radius:.2f} m. Extend the final evaluation bin.')
 
     def validate_raw_inputs(self) -> None:
-        for key in ('radar_csv', 'image_dir', 'annotation_dir'):
-            path = self.resolve(self.raw['inputs'][key])
-            if not path.exists():
-                raise FileNotFoundError(f'inputs.{key} does not exist: {path}')
-        if not self.resolve(self.raw['inputs']['radar_csv']).is_file():
-            raise ValueError('inputs.radar_csv must be a file.')
+        inputs = self.raw['inputs']
+        entries = inputs.get('cases')
+        if entries is None:
+            entries = [{'case_id': self.scene_id, **inputs}]
+        for case in entries:
+            case_id = case.get('case_id', self.scene_id)
+            for key in ('radar_csv', 'image_dir', 'annotation_dir'):
+                path = self.resolve(case[key])
+                if not path.exists():
+                    raise FileNotFoundError(f'case {case_id}: {key} does not exist: {path}')
+            radar_path = self.resolve(case['radar_csv'])
+            if not radar_path.is_file():
+                raise ValueError(f'case {case_id}: radar_csv must be a file: {radar_path}')
+            for key in ('image_dir', 'annotation_dir'):
+                if not self.resolve(case[key]).is_dir():
+                    raise ValueError(f'case {case_id}: {key} must be a directory: {self.resolve(case[key])}')
+            inventory = discover_camera_frames(
+                self.resolve(case['image_dir']), self.resolve(case['annotation_dir']),
+                case.get('image_filename_template', inputs['image_filename_template']),
+                case.get('annotation_filename_template', inputs['annotation_filename_template']))
+            print(f'[case={case_id}] ' + describe_camera_frames(inventory))
+            if not inventory.frames:
+                raise FileNotFoundError(f'case {case_id}: 没有 JSON/图片配对帧，请检查目录和模板。')
+
+    def _raw_annotations_have_visibility(self) -> bool | None:
+        """Return whether source JSONs use visibility; None means unknown/unavailable."""
+        inputs = self.raw['inputs']
+        cases = inputs.get('cases') or [{'annotation_dir': inputs.get('annotation_dir')}]
+        for case in cases:
+            annotation_text = case.get('annotation_dir')
+            if not annotation_text:
+                return None
+            directory = self.resolve(annotation_text)
+            if not directory.is_dir():
+                return None
+            found_case_json = False
+            for path in directory.rglob('*.json'):
+                found_case_json = True
+                try:
+                    payload = json.loads(path.read_text(encoding='utf-8'))
+                except (OSError, json.JSONDecodeError):
+                    return None
+                objects = payload.get('objects', []) if isinstance(payload, dict) else []
+                if isinstance(objects, list) and any(
+                        isinstance(obj, dict) and 'visibility' in obj for obj in objects):
+                    return True
+            if not found_case_json:
+                return None
+        return False
 
     def validate_prepared(self) -> None:
         if not self.data_root.is_dir():
@@ -578,6 +707,38 @@ class SceneConfig:
         for path in paths:
             if not path.is_file():
                 raise FileNotFoundError(f'Prepared info PKL does not exist: {path}')
+        manifest_path = self.data_root / f'{self.scene_id}_prepare_manifest.json'
+        expected_visibility_filter = list(EXCLUDED_ANNOTATION_VISIBILITY)
+        manifest = None
+        if manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        elif self._raw_annotations_have_visibility() is not False:
+            raise ValueError(
+                f'Cannot verify visibility handling for prepared data without {manifest_path}. '
+                f'Re-run `python scripts/data/scene_preprocess_interface.py prepare --config {shlex.quote(str(self.path))}`.')
+        if manifest is None or manifest.get('frame_selection_policy') != FRAME_SELECTION_POLICY:
+            raise ValueError(
+                'Prepared data predates JSON-first/empty-radar frame selection. '
+                'Use a new output.data_root and re-run prepare; old results are not deleted or overwritten.')
+        if (manifest is not None and
+                manifest.get('visibility_filter') != expected_visibility_filter and
+                self._raw_annotations_have_visibility() is not False):
+            raise ValueError(
+                f'Prepared data uses visibility_filter={manifest.get("visibility_filter")!r}, '
+                'but source annotations include visibility fields and current preprocessing '
+                f'excludes {expected_visibility_filter!r}. '
+                f'Re-run `python scripts/data/scene_preprocess_interface.py prepare --config {shlex.quote(str(self.path))}`.')
+        signal_type = self.raw['calibration']['radar']['signal_feature']['type']
+        if signal_type == 'none':
+            if manifest is None:
+                raise ValueError(
+                    f'Cannot verify no-SNR prepared data without {manifest_path}. '
+                    f'Re-run `python scripts/data/scene_preprocess_interface.py prepare --config {shlex.quote(str(self.path))}`.')
+            prepared_type = manifest.get('radar_signal_statistics', {}).get('feature_type')
+            if prepared_type != 'none':
+                raise ValueError(
+                    f'Prepared data at {self.data_root} was created with radar signal '
+                    f'{prepared_type!r}, but the current config disables it. Re-run prepare.')
         self.radar_signal_parameters(require_auto=True)
 
     def validate_training_assets(self, require_init_checkpoint: bool = True) -> None:
@@ -593,7 +754,11 @@ class SceneConfig:
         camera = self.raw['calibration']['camera']
         radar = self.raw['calibration']['radar']
         yield f'scene_id: {self.scene_id}'
+        yield 'annotation visibility: optional; when present, `none` is excluded; missing is retained'
         yield f'config: {self.path}'
+        cases = self.raw['inputs'].get('cases')
+        if cases is not None:
+            yield ('cases: ' + ', '.join(f"{case['case_id']}={case['split']}" for case in cases))
         yield f'prepared data: {self.data_root}'
         if self.has_dataset_split:
             yield ('info PKLs: ' + ', '.join(
@@ -608,13 +773,16 @@ class SceneConfig:
         if self.raw['inputs'].get('radar_coordinate_mode', 'without_xy') == 'with_xy':
             yield (f'radar: input=with_xy, y_positive='
                    f'{self.raw["inputs"].get("radar_xy_y_positive", "left")}, '
-                   f'height={radar["height_above_ground_m"]} m, yaw={radar["yaw_deg"]} deg')
+                   f'return plane={radar["return_height_above_ground_m"]} m, '
+                   f'yaw={radar["yaw_deg"]} deg')
         else:
             yield (f'radar: input=without_xy, range={radar["range_type"]}, '
                    f'angle={radar["angle_type"]}, height={radar["height_above_ground_m"]} m, '
                    f'yaw={radar["yaw_deg"]} deg')
         signal = self.radar_signal_parameters(require_auto=False)
-        if signal['mean'] is None:
+        if signal['type'] == 'none':
+            yield 'radar signal feature: disabled (channel fixed to zero)'
+        elif signal['mean'] is None:
             yield (f'radar signal: type={signal["type"]}, normalization=auto_train, '
                    f'stats=pending ({signal["source"]})')
         else:

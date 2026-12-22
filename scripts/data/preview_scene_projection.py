@@ -15,7 +15,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from config.scene_config import load_scene_config
+from config.scene_config import load_scene_config, EXCLUDED_ANNOTATION_VISIBILITY
+from scripts.data.frame_selection import (
+    discover_camera_frames, describe_camera_frames, select_camera_frames,
+)
 from scripts.data.scene_preprocess_interface import (
     _frame_name,
     _validate_annotation,
@@ -71,40 +74,73 @@ def draw_box(image: np.ndarray, pixels: np.ndarray, valid: np.ndarray) -> None:
             )
 
 
-def parse_frames(text: str | None, available_final: list[int], limit: int) -> list[int]:
-    if text:
-        requested = [int(value.strip()) for value in text.split(',') if value.strip()]
-        missing = sorted(set(requested) - set(available_final))
-        if missing:
-            raise ValueError(f'Requested frames are absent from radar CSV: {missing}')
-        return requested
-    return available_final[:limit]
+def select_preview_frames(
+    text: str | None,
+    image_dir: Path,
+    annotation_dir: Path,
+    image_template: str,
+    annotation_template: str,
+    limit: int,
+    seed: int | None = None,
+) -> list[int]:
+    inventory = discover_camera_frames(image_dir, annotation_dir, image_template, annotation_template)
+    print('[INFO] ' + describe_camera_frames(inventory))
+    return select_camera_frames(inventory, text, limit, seed)
 
 
-def main() -> None:
+def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, required=True)
     parser.add_argument('--frames', help='Comma-separated final frame IDs, e.g. 112,120,150.')
+    parser.add_argument('--case-id', help='Required for multi-case configs; choose one case to preview.')
     parser.add_argument('--max-frames', type=int, default=5)
+    parser.add_argument('--seed', type=int, default=None,
+                        help='Optional random seed; omit to get a different random sample on each run.')
     parser.add_argument('--out-dir', type=Path, default=None)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.max_frames < 1:
         raise ValueError('--max-frames must be positive.')
 
     scene = load_scene_config(args.config)
     scene.validate_raw_inputs()
     cfg = scene.raw
-    inputs = cfg['inputs']
+    inputs = dict(cfg['inputs'])
+    cases = inputs.get('cases')
+    if cases is not None:
+        if not args.case_id:
+            raise ValueError('This config contains multiple cases; pass --case-id to preview one case.')
+        matches = [case for case in cases if case['case_id'] == args.case_id]
+        if len(matches) != 1:
+            raise ValueError(f'Unknown case_id {args.case_id!r}; choose one of '
+                             f'{[case["case_id"] for case in cases]}.')
+        case = matches[0]
+        inputs.update(case)
+        for key in ('radar_coordinate_mode', 'radar_xy_y_positive', 'radar_columns'):
+            inputs[key] = cfg['inputs'][key]
+        inputs['image_filename_template'] = case.get(
+            'image_filename_template', cfg['inputs']['image_filename_template'])
+        inputs['annotation_filename_template'] = case.get(
+            'annotation_filename_template', cfg['inputs']['annotation_filename_template'])
+        inputs['frame_id_offset'] = int(case.get('frame_id_offset', cfg['inputs']['frame_id_offset']))
     radar_by_raw_frame = load_radar_csv(
         scene.resolve(inputs['radar_csv']), inputs['radar_columns'],
-        inputs.get('radar_coordinate_mode', 'without_xy'))
+        inputs.get('radar_coordinate_mode', 'without_xy'),
+        cfg['calibration']['radar']['signal_feature']['type'])
     frame_offset = int(inputs['frame_id_offset'])
-    final_to_raw = {raw + frame_offset: raw for raw in radar_by_raw_frame}
-    frames = parse_frames(args.frames, sorted(final_to_raw), args.max_frames)
     image_dir = scene.resolve(inputs['image_dir'])
     annotation_dir = scene.resolve(inputs['annotation_dir'])
+    image_template = inputs['image_filename_template']
+    annotation_template = inputs['annotation_filename_template']
+    frames = select_preview_frames(
+        args.frames, image_dir, annotation_dir,
+        image_template, annotation_template, args.max_frames, args.seed)
+    print(f'[INFO] selected preview frames ({len(frames)}): {frames}'
+          + ('; explicit selection' if args.frames else
+             f'; seed={args.seed}' if args.seed is not None else '; random seed'))
     output_dir = (args.out_dir.expanduser().resolve() if args.out_dir is not None
                   else scene.output_root / 'preprocess_preview')
+    if cases is not None:
+        output_dir = output_dir / args.case_id
     output_dir.mkdir(parents=True, exist_ok=True)
 
     intrinsics = cfg['calibration']['camera']['intrinsics']
@@ -113,13 +149,11 @@ def main() -> None:
         [0.0, float(intrinsics['fy']), float(intrinsics['cy'])],
         [0.0, 0.0, 1.0],
     ])
-    image_template = inputs['image_filename_template']
-    annotation_template = inputs['annotation_filename_template']
     image_width = int(cfg['calibration']['camera']['image_width'])
     image_height = int(cfg['calibration']['camera']['image_height'])
 
     for frame in frames:
-        raw_frame = final_to_raw[frame]
+        raw_frame = frame - frame_offset
         image_path = image_dir / _frame_name(image_template, frame)
         annotation_path = annotation_dir / _frame_name(annotation_template, frame)
         image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
@@ -133,7 +167,10 @@ def main() -> None:
         _validate_annotation(annotation, cfg, frame)
 
         visible_radar = 0
-        for point_data in radar_by_raw_frame[raw_frame]:
+        radar_rows = radar_by_raw_frame.get(raw_frame, [])
+        if not radar_rows:
+            print(f'[INFO] frame={frame}（雷达帧 {raw_frame}）无雷达记录，只绘制 GT。')
+        for point_data in radar_rows:
             converted = radar_point_to_bev(point_data, cfg)
             if converted is None:
                 continue
@@ -142,7 +179,9 @@ def main() -> None:
             if valid[0] and 0 <= pixels[0, 0] < image_width and 0 <= pixels[0, 1] < image_height:
                 cv2.circle(image, tuple(np.rint(pixels[0]).astype(int)), 8, (0, 255, 255), -1, cv2.LINE_AA)
                 visible_radar += 1
-        for obj in annotation.get('objects', []):
+        shown_objects = [obj for obj in annotation.get('objects', [])
+                         if obj.get('visibility') not in EXCLUDED_ANNOTATION_VISIBILITY]
+        for obj in shown_objects:
             pixels, valid = project(make_box_corners(obj), scene.world_to_standard_camera, intrinsic)
             draw_box(image, pixels, valid)
 
@@ -151,11 +190,12 @@ def main() -> None:
             image, f'{scene.scene_id} frame {frame}: GT red / radar yellow',
             (35, 52), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (255, 255, 255), 2, cv2.LINE_AA)
         cv2.putText(
-            image, f'GT={len(annotation.get("objects", []))}, visible radar={visible_radar}',
+            image, f'GT={len(shown_objects)}, visible radar={visible_radar}',
             (35, 82), cv2.FONT_HERSHEY_SIMPLEX, 0.70, (230, 230, 230), 2, cv2.LINE_AA)
         output_path = output_dir / f'frame_{frame:06d}.jpg'
-        cv2.imwrite(str(output_path), image, [cv2.IMWRITE_JPEG_QUALITY, 92])
-        print(f'[OK] frame={frame}; GT={len(annotation.get("objects", []))}; '
+        if not cv2.imwrite(str(output_path), image, [cv2.IMWRITE_JPEG_QUALITY, 92]):
+            raise OSError(f'Failed to write preview image: {output_path}')
+        print(f'[OK] frame={frame}; GT={len(shown_objects)}; '
               f'visible radar={visible_radar}; {output_path}')
 
     print(f'[DONE] projection previews: {output_dir}')

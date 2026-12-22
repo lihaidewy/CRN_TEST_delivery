@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plot the signed longitudinal bias of CRN predictions.
 
-Expected input columns in ``tracking_preds.csv``:
+Expected input columns in ``detections.csv``:
     frame_id, score, x, y, gt_x, gt_y
 
 Only rows with a matched ground-truth coordinate (non-empty ``gt_x`` and
@@ -28,14 +28,9 @@ import numpy as np
 # =============================================================================
 # 使用前只修改这一处配置；不需要在运行命令中传入任何参数。
 # =============================================================================
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-
-# 当前绘制：512x1920 几何修正后的高分辨率模型，S2M（中度），score=0.35。
-INPUT_CSV = PROJECT_ROOT / "TEST/results/current/highres_nodepth/raw/S2M/tracking_preds.csv"
-OUT_PREFIX = PROJECT_ROOT / "TEST/results/current/highres_nodepth/analysis/longitudinal_bias/S2M/longitudinal_bias_scatter"
-# 如需绘制 S2S（重度），替换为以下两行：
-# INPUT_CSV = PROJECT_ROOT / "TEST/results/current/highres_nodepth/raw/S2S/tracking_preds.csv"
-# OUT_PREFIX = PROJECT_ROOT / "TEST/results/current/highres_nodepth/analysis/longitudinal_bias/S2S/longitudinal_bias_scatter"
+# 完整路径示例；换成实际评估输出。CSV 文件名不表示已经启用跟踪。
+INPUT_CSV = Path("/home/wy666/CRN_TEST_delivery/outputs/evaluation/test_run1/detections_tp.csv")
+OUT_PREFIX = Path("/home/wy666/CRN_TEST_delivery/outputs/evaluation/test_run1/analysis/longitudinal_bias")
 
 BIN_WIDTH_M = 10.0        # 用于绘制分箱均值的距离宽度（m）
 MIN_SCORE: float | None = None  # 一般保持 None；CSV 已按正式评估阈值筛选
@@ -60,7 +55,10 @@ def read_tp_rows(path: Path, min_score: float | None) -> list[dict[str, float | 
                 continue
             pred_x, pred_y = float(row["x"]), float(row["y"])
             gt_x, gt_y = float(row["gt_x"]), float(row["gt_y"])
+            if not np.isfinite([pred_x, pred_y, gt_x, gt_y]).all():
+                raise ValueError(f"{path}: non-finite matched position at CSV line {reader.line_num}")
             records.append({
+                "case_id": row.get("case_id", ""),
                 "frame_id": row.get("frame_id", row.get("frame", "")),
                 "gt_token": row.get("gt_token", row.get("gt_id", "")),
                 "score": score,
@@ -77,7 +75,7 @@ def read_tp_rows(path: Path, min_score: float | None) -> list[dict[str, float | 
 
 def save_points(path: Path, records: list[dict[str, float | str]]) -> None:
     fields = [
-        "frame_id", "gt_token", "score", "gt_x", "gt_y", "pred_x", "pred_y",
+        "case_id", "frame_id", "gt_token", "score", "gt_x", "gt_y", "pred_x", "pred_y",
         "signed_dx", "signed_dy", "ate_2d",
     ]
     with path.open("w", newline="", encoding="utf-8") as f:
@@ -88,11 +86,20 @@ def save_points(path: Path, records: list[dict[str, float | str]]) -> None:
 
 def plot_bias(records: list[dict[str, float | str]], out_prefix: Path, bin_width: float,
               title: str = "CRN longitudinal prediction bias") -> tuple[float, float]:
-    """Draw scatter, 10/50 m bin means, and an ordinary least-squares trend."""
+    """Draw signed errors and the original least-squares fit when identifiable."""
+    if not np.isfinite(bin_width) or bin_width <= 0:
+        raise ValueError("Bin width must be finite and positive")
+    if not records:
+        raise ValueError("No matched predictions to plot")
     gt_x = np.asarray([float(row["gt_x"]) for row in records])
     signed_dx = np.asarray([float(row["signed_dx"]) for row in records])
-    slope, intercept = np.polyfit(gt_x, signed_dx, 1)
-    corr = float(np.corrcoef(gt_x, signed_dx)[0, 1]) if len(records) > 1 else float("nan")
+    if not np.isfinite(gt_x).all() or not np.isfinite(signed_dx).all():
+        raise ValueError("Matched positions/errors must be finite")
+    can_fit = len(records) >= 2 and np.ptp(gt_x) > 0
+    slope, intercept = np.polyfit(gt_x, signed_dx, 1) if can_fit else (float("nan"), float("nan"))
+    corr = (float(np.corrcoef(gt_x, signed_dx)[0, 1])
+            if can_fit and np.ptp(signed_dx) > 0 else float("nan"))
+    corr_text = f"{corr:.3f}" if np.isfinite(corr) else "N/A"
 
     plt.rcParams.update({
         "font.family": "DejaVu Sans",
@@ -108,11 +115,15 @@ def plot_bias(records: list[dict[str, float | str]], out_prefix: Path, bin_width
                label=f"Matched predictions (n={len(records)})", rasterized=True)
 
     x_line = np.linspace(float(gt_x.min()), float(gt_x.max()), 300)
-    ax.plot(x_line, slope * x_line + intercept, color="#C75B39", linewidth=2.5,
-            label=rf"Linear fit: $e_x={intercept:+.3f}{slope:+.4f}x_{{gt}}$")
+    if can_fit:
+        ax.plot(x_line, slope * x_line + intercept, color="#C75B39", linewidth=2.5,
+                label=rf"Linear fit: $e_x={intercept:+.3f}{slope:+.4f}x_{{gt}}$")
+    else:
+        ax.text(0.01, 0.02, "Linear fit: N/A (need two distinct GT x positions)",
+                transform=ax.transAxes, fontsize=9)
 
     edges = np.arange(np.floor(gt_x.min() / bin_width) * bin_width,
-                      np.ceil(gt_x.max() / bin_width) * bin_width + bin_width,
+                      np.floor(gt_x.max() / bin_width) * bin_width + 2 * bin_width,
                       bin_width)
     centers, means = [], []
     for low, high in zip(edges[:-1], edges[1:]):
@@ -133,7 +144,7 @@ def plot_bias(records: list[dict[str, float | str]], out_prefix: Path, bin_width
     ax.text(
         0.99, 0.02,
         f"mean = {signed_dx.mean():+.3f} m\nmedian = {np.median(signed_dx):+.3f} m\n"
-        f"P(eₓ > 0) = {(signed_dx > 0).mean():.1%}\nPearson r = {corr:.3f}",
+        f"P(eₓ > 0) = {(signed_dx > 0).mean():.1%}\nPearson r = {corr_text}",
         transform=ax.transAxes, ha="right", va="bottom", fontsize=10,
         bbox={"boxstyle": "round,pad=0.35", "facecolor": "white", "edgecolor": "#BFC7D5", "alpha": 0.92},
     )
@@ -145,8 +156,8 @@ def plot_bias(records: list[dict[str, float | str]], out_prefix: Path, bin_width
 
 
 def main() -> None:
-    if BIN_WIDTH_M <= 0:
-        raise ValueError("BIN_WIDTH_M must be positive")
+    if not np.isfinite(BIN_WIDTH_M) or BIN_WIDTH_M <= 0:
+        raise ValueError("BIN_WIDTH_M must be finite and positive")
     records = read_tp_rows(INPUT_CSV, MIN_SCORE)
     if not records:
         raise RuntimeError(f"No matched rows found in {INPUT_CSV}. Check that gt_x and gt_y are populated.")
@@ -158,7 +169,10 @@ def main() -> None:
     print(f"[OK] Input file: {INPUT_CSV}")
     print(f"[OK] Input TP rows: {len(records)}")
     print(f"[OK] Mean signed longitudinal error: {signed_dx.mean():+.4f} m")
-    print(f"[OK] Linear trend: e_x = {intercept:+.6f}{slope:+.6f} * gt_x")
+    if np.isfinite(slope) and np.isfinite(intercept):
+        print(f"[OK] Linear trend: e_x = {intercept:+.6f}{slope:+.6f} * gt_x")
+    else:
+        print("[INFO] Linear trend: N/A; need at least two distinct GT x positions.")
     print(f"[OK] Figure: {OUT_PREFIX.with_suffix('.png')}")
     print(f"[OK] Point-wise errors: {points_path}")
 

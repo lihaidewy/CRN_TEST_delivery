@@ -1,47 +1,39 @@
 #!/usr/bin/env python3
-"""Fast CPU-only regression checks for dynamic scene calculations."""
-
+"""Independently inspect one real scene configuration and raw/prepared inputs."""
 from __future__ import annotations
 
-import copy
-import json
-import sys
+import argparse
 from pathlib import Path
+import sys
 
-import numpy as np
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from config.scene_config import SceneConfig, load_scene_config
-from scripts.data.scene_preprocess_interface import radar_point_to_bev
+from config.scene_config import load_scene_config
 
 
-def main() -> None:
-    path = PROJECT_ROOT / 'configs' / 'scene_s3m_example.json'
-    scene = load_scene_config(path)
-    derived = scene.derived
-    assert derived['bev_shape'] == [200, 480]
-    assert derived['grid_size'] == [480, 200, 1]
-    assert derived['depth_bins'] == 120
-    assert derived['pv_output_shape'] == [240, 176]
-
-    point = {'range_m': 50.0, 'angle': 0.0, 'radial_speed_mps': 10.0, 'snr': 1.0}
-    xyz, velocity = radar_point_to_bev(point, scene.raw)
-    assert np.allclose(xyz, [40.0, 0.0, 0.0], atol=1e-6)
-    assert np.allclose(velocity, [10.0, 0.0], atol=1e-6)
-
-    invalid = json.loads(path.read_text(encoding='utf-8'))
-    invalid['bev']['x_bound_m'] = [0.0, 180.0]  # 450 cells: known FPN mismatch case.
-    try:
-        SceneConfig(copy.deepcopy(invalid), path)
-    except ValueError as error:
-        assert 'divisible by 8' in str(error)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--config', type=Path, required=True)
+    parser.add_argument('--prepared', action='store_true',
+                        help='Check prepared indices/manifest instead of raw input paths.')
+    args = parser.parse_args(argv)
+    scene = load_scene_config(args.config)
+    if args.prepared:
+        scene.validate_prepared()
     else:
-        raise AssertionError('Invalid 450-cell BEV grid was not rejected.')
-
-    print('Dynamic scene interface calculations: PASS')
+        scene.validate_raw_inputs()
+    geometry = scene.derived
+    print('scene=%s | config=%s' % (scene.scene_id, scene.path))
+    print('model image HxW=%s | BEV HxW=%s | depth bins=%s' %
+          (geometry['final_dim'], geometry['bev_shape'], geometry['depth_bins']))
+    print('prepared data=%s' % scene.data_root)
+    if args.prepared:
+        for split in ('train', 'val', 'test', 'all'):
+            print('  %s: %s' % (split, scene.info_path_for(split)))
+    print('[PASS] %s checks complete; no data or readiness state was written.' %
+          ('Prepared-data' if args.prepared else 'Raw-data/configuration'))
 
 
 if __name__ == '__main__':

@@ -1,4 +1,6 @@
 """Inherited from `https://github.com/open-mmlab/mmdetection3d/blob/master/mmdet3d/models/dense_heads/centerpoint_head.py`"""  # noqa
+from __future__ import annotations
+
 import torch
 from torch.cuda.amp import autocast
 
@@ -635,3 +637,4 @@ class BEVDepthHead(CenterHead):
         self.last_center_rank_loss = return_loss_center_rank.detach()
         self.last_center_rank_centres = total_rank_centres
         return return_loss, return_loss_heatmap, return_loss_bbox
+
