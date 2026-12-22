@@ -1,0 +1,29 @@
+# Optional exact constraints for reproducing the tested Python 3.8 baseline in a clean environment.
+# Do not apply this file to an existing environment merely to make versions match the baseline.
+torch==1.11.0
+torchvision==0.12.0
+mmcv-full==1.6.0
+numpy==1.23.5
+# Do not silently install a second MMCV or an OpenCV distribution sharing cv2.
+mmcv<0
+opencv-python-headless<0
+opencv-contrib-python<0
+opencv-contrib-python-headless<0
+
+# Legacy Lightning metadata is accepted by pip 24.0 (not pip >=24.1).
+pip==24.0
+setuptools==60.2.0
+wheel==0.41.3
+torchmetrics==0.11.4
+fsspec==2023.10.0
+protobuf==3.20.3
+# nuscenes-devkit 1.1.11 requires matplotlib <3.6.
+matplotlib==3.5.3
+# scikit-image 0.20 on Python <=3.9 requires scipy <1.9.2.
+scipy==1.9.1
+# MMCV Config.pretty_text uses YAPF's verify argument.
+yapf==0.40.1
+importlib-metadata==8.5.0
+zipp==3.20.2
+platformdirs==4.3.6
+tomli==2.0.1

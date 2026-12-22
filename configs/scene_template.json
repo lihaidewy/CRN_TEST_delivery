@@ -15,7 +15,6 @@
       "range": "Range",
       "azimuth": "Angle",
       "radial_speed": "Speed",
-      "snr": "SNR",
       "x": "X",
       "y": "Y"
     }
@@ -56,8 +55,8 @@
       "yaw_deg": 0.0,
       "return_height_above_ground_m": 0.0,
       "signal_feature": {
-        "type": "snr",
-        "normalization": "auto_train"
+        "type": "none",
+        "normalization": "none"
       }
     }
   },

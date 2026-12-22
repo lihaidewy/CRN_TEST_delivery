@@ -1,10 +1,9 @@
 {
   "schema_version": 2,
-  "scene_id": "s1m_test",
+  "scene_id": "test1_5060",
   "inputs": {
-    "radar_csv": "/home/wy666/CRN/data/radar_data/S1m_flag.csv",
-    "image_dir": "/home/wy666/CRN/data/my_formatted_data/samples/CAM_FRONT",
-    "annotation_dir": "/home/wy666/CRN/data/my_formatted_data/jsons",
+    "radar_coordinate_mode": "without_xy",
+    "radar_xy_y_positive": "left",
     "image_filename_template": "{frame}.png",
     "annotation_filename_template": "{frame}.json",
     "frame_id_offset": 0,
@@ -13,17 +12,32 @@
       "range": "Range",
       "azimuth": "Angle",
       "radial_speed": "Speed",
-      "snr": "SNR"
-    }
+      "x": "X",
+      "y": "Y"
+    },
+    "cases": [
+      {
+        "case_id": "case1",
+        "split": "within_case",
+        "radar_csv": "../data/case1/S3_S.csv",
+        "image_dir": "../data/case1/images",
+        "annotation_dir": "../data/case1/jsons"
+      }
+    ]
   },
   "output": {
-    "data_root": "../data/prepared/s1m_test",
-    "info_pkl_name": "nuscenes_infos_s1m_test_all.pkl",
-    "output_root": "../outputs/scenes/s1m_test"
+    "data_root": "../data/prepared/test1_5060",
+    "info_pkl_name": "test1_5060_all.pkl",
+    "output_root": "../outputs/scenes/test1_5060"
+  },
+  "dataset_split": {
+    "strategy": "within_case_chronological",
+    "train_ratio": 0.9,
+    "test_ratio": 0.1
   },
   "calibration": {
     "coordinate_convention": "world_forward_left_up__camera_forward_left_up",
-    "ground_z_world_m": 0.0,
+    "ground_z_world_m": -30.0,
     "camera": {
       "intrinsics": {
         "fx": 3325.5375505322445,
@@ -34,73 +48,67 @@
       "image_width": 3840,
       "image_height": 2160,
       "world_to_camera_4x4": [
-        [1.0, 0.0, 0.0, 0.0],
+        [0.93969262, 0.0, -0.34202014, 0.0],
         [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, -6.0],
+        [0.34202014, 0.0, 0.93969262, 0.0],
         [0.0, 0.0, 0.0, 1.0]
       ]
     },
     "radar": {
       "position_world_xy_m": [0.0, 0.0],
-      "height_above_ground_m": 7.0,
+      "height_above_ground_m": 30.0,
       "yaw_deg": 0.0,
       "return_height_above_ground_m": 0.0,
-      "range_type": "slant",
-      "angle_type": "horizontal_azimuth",
-      "angle_unit": "degree",
-      "angle_positive": "left",
-      "speed_type": "radial"
+      "signal_feature": {
+        "type": "none",
+        "normalization": "none"
+      }
     }
   },
-  "annotations": {
-    "category_name": "vehicle.car",
-    "size_order": "length_width_height",
-    "translation_is_ground_contact": true
-  },
   "bev": {
-    "x_bound_m": [0.0, 240.0],
-    "y_bound_m": [-25.6, 25.6],
-    "cell_size_m": [0.5, 0.4]
+    "x_bound_m": [0.0, 192.0],
+    "y_bound_m": [-40.0, 40.0],
+    "cell_size_m": [0.4, 0.4]
   },
   "model": {
-    "input_size_hw": [384, 1408],
+    "input_size_hw": [512, 1408],
     "depth_bound_m": [2.0, 242.0, 2.0],
-    "z_bound_m": [-2.0, 6.0],
+    "z_bound_m": [-5.0, 3.0],
     "max_radar_points_pv": 1536,
     "post_center_margin_m": 10.0,
     "image_augmentation": {
       "resize_lim": [0.37, 0.38],
       "rotation_deg": [0.0, 0.0],
-      "bottom_crop_fraction": [0.0, 0.0],
+      "bottom_crop_fraction": [0.0, 0.05],
       "random_flip": true
     },
     "bev_augmentation": {
       "rotation_probability": 1.0,
-      "rotation_deg": [-5.0, 5.0],
-      "scale": [0.9, 1.1],
-      "flip_x_probability": 0.5,
-      "flip_y_probability": 0.5
+      "rotation_deg": [-1.0, 1.0],
+      "scale": [0.95, 1.03],
+      "flip_x_probability": 0.0,
+      "flip_y_probability": 0.0
     }
   },
   "training": {
     "epochs": 100,
     "batch_size": 1,
     "seed": 0,
-    "learning_rate": 0.0001,
+    "learning_rate": 0.00005,
     "weight_decay": 0.0001,
     "lr_milestone_ratios": [0.3, 0.7],
     "lr_gamma": 0.1,
     "num_workers": 0,
     "checkpoint_every_n_epochs": 8,
+    "validate_during_training": false,
+    "validation_every_n_epochs": 5,
     "init_checkpoint": null
   },
   "evaluation": {
-    "score_threshold": 0.35,
+    "score_threshold": 0.5,
     "match_distance_m": 2.0,
     "max_frames": -1,
     "visualizations": true,
-    "distance_bins_m": [0.0, 50.0, 100.0, 150.0, 200.0, 250.0]
-  },
-  "timestamp_start_us": 1700000000000000,
-  "timestamp_step_us": 100000
+    "distance_bins_m": [0.0, 50.0, 100.0, 150.0, 200.0, 240.0]
+  }
 }
