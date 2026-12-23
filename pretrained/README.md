@@ -1,12 +1,10 @@
 # 初始化权重
 
-本交付包包含 `s3_full_512h_epoch23_step13392.ckpt`，用于新场景微调初始化。
-它来自 S3 仿真场景，使用 BEV `[0,192]×[-40,40] m`、0.4 m 网格及 512×1408
-模型图像输入。指标是训练集评估结果，不代表外场精度保证。
+`imagenet/resnet50-0676ba61.pth` 是 torchvision 0.12.0 对应的 ResNet-50 ImageNet 初始化权重，
+供从头训练初始化图像骨干。它与下面的 CRN 场景任务 checkpoint 是不同文件、不同用途；不要互相替换。
+模型配置使用项目内路径 `pretrained/imagenet/resnet50-0676ba61.pth`，不需要目标机联网下载。
+重新下载时应核对 SHA-256：见同目录 `imagenet/resnet50-0676ba61.pth.sha256`。
 
-已记录的训练集评估：S3M 211 帧、阈值 0.5 时 MOTA=99.50%、2D ATE=0.250 m、P90=0.512 m；
-S3M+S3S 共 558 帧、阈值 0.6 时 MOTA=98.47%、2D ATE=0.284 m、P90=0.579 m。
-两组均为训练集内评估，不是独立测试结果。
-
-配置驱动的场景通过 `training.init_checkpoint` 指向该文件；从头训练时设为 `null`。
-固定 S3 脚本可通过 `CRN_S3_INIT_CKPT` 环境变量指定。文件约 705 MiB。
+本机归档另含历史 S3 权重 s3_full_512h_epoch23_step13392.ckpt。Git 源码快照不含上述权重。
+如需从已有 CRN 权重微调，请自行准备兼容的任务 checkpoint，并在场景配置的
+`training.init_checkpoint` 中填写其路径；从头训练时设为 `null`。

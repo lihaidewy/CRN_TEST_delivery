@@ -13,8 +13,8 @@ import cv2
 # User-editable settings
 # ---------------------------------------------------------------------------
 # 在这里填写目标电脑上的完整路径；每个 case 自动输出一个视频。
-INPUT_DIR = Path("/home/wy666/CRN_TEST_delivery/outputs/evaluation/test_run1/visualizations")
-OUTPUT_DIR = Path("/home/wy666/CRN_TEST_delivery/outputs/evaluation/test_run1/videos")
+INPUT_DIR = Path(__file__).resolve().parents[2] / "outputs/evaluation/test_run1/visualizations"
+OUTPUT_DIR = Path(__file__).resolve().parents[2] / "outputs/evaluation/test_run1/videos"
 FPS = 10
 # 默认保留全部已有图片；不填补缺帧，视频时长为输出帧数 / FPS。
 FRAME_STRIDE = 1

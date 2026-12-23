@@ -21,8 +21,8 @@ from typing import Dict, List, Optional, Tuple
 
 
 # 在这里填写目标电脑上的完整绝对路径，不需要运行时传参。
-INPUT_ROOT = Path("/home/wy666/CRN_TEST_delivery/data")   # 包含 case*/seq*/radar/*.txt
-OUTPUT_ROOT = Path("/home/wy666/CRN_TEST_delivery/data")  # 每个 case 输出 radar.csv
+INPUT_ROOT = Path(__file__).resolve().parents[2] / "data"   # 包含 case*/seq*/radar/*.txt
+OUTPUT_ROOT = Path(__file__).resolve().parents[2] / "data"  # 每个 case 输出 radar.csv
 
 CASE_GLOB = "case*"
 SEQ_GLOB = "seq*"

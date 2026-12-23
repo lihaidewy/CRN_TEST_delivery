@@ -1,3 +1,2 @@
-# Reference only. Do not run `pip install -r requirements.txt` on an existing CRN environment.
-# The tested Python 3.8 baseline is recorded in environment/requirements_py38.txt.
-# Check the existing environment first; install only dependencies that are actually missing.
+# Reference only. The RTX 5060 environment snapshot is in environment.yml.
+# See README.md for local recovery and environment/requirements_py38.txt for the legacy Quadro setup.

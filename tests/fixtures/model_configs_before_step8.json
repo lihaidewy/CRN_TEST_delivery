@@ -1,0 +1,1322 @@
+{
+  "provenance": "Captured by executing pre-step8 480 -> portable -> dynamic constructors with network/Lightning stubs; no Torch or historical modules imported.",
+  "cases": [
+    {
+      "name": "template",
+      "config": {
+        "schema_version": 2,
+        "scene_id": "new_scene",
+        "inputs": {
+          "radar_csv": "/absolute/path/to/radar.csv",
+          "image_dir": "/absolute/path/to/images",
+          "annotation_dir": "/absolute/path/to/json_annotations",
+          "radar_coordinate_mode": "without_xy",
+          "radar_xy_y_positive": "left",
+          "image_filename_template": "{frame}.png",
+          "annotation_filename_template": "{frame}.json",
+          "frame_id_offset": 0,
+          "radar_columns": {
+            "frame": "Frame",
+            "range": "Range",
+            "azimuth": "Angle",
+            "radial_speed": "Speed",
+            "x": "X",
+            "y": "Y"
+          }
+        },
+        "output": {
+          "data_root": "../data/prepared/new_scene",
+          "info_pkl_name": "new_scene_all.pkl",
+          "output_root": "../outputs/scenes/new_scene",
+          "info_pkl_names": {
+            "train": "new_scene_train.pkl",
+            "val": "new_scene_val.pkl",
+            "test": "new_scene_test.pkl"
+          }
+        },
+        "dataset_split": {
+          "strategy": "chronological",
+          "train_ratio": 0.7,
+          "val_ratio": 0.2,
+          "test_ratio": 0.1
+        },
+        "calibration": {
+          "coordinate_convention": "world_forward_left_up__camera_forward_left_up",
+          "ground_z_world_m": -30,
+          "camera": {
+            "intrinsics": {
+              "fx": 3325.5375505322445,
+              "fy": 3325.5375505322445,
+              "cx": 1920,
+              "cy": 1080
+            },
+            "image_width": 3840,
+            "image_height": 2160,
+            "world_to_camera_4x4": [
+              [
+                0.93969262,
+                0,
+                -0.34202014,
+                0
+              ],
+              [
+                0,
+                1,
+                0,
+                0
+              ],
+              [
+                0.34202014,
+                0,
+                0.93969262,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                1
+              ]
+            ]
+          },
+          "radar": {
+            "position_world_xy_m": [
+              0,
+              0
+            ],
+            "height_above_ground_m": 30,
+            "yaw_deg": 0,
+            "return_height_above_ground_m": 0,
+            "signal_feature": {
+              "type": "none",
+              "normalization": "none",
+              "stats_filename": "radar_signal_stats.json"
+            },
+            "range_type": "slant",
+            "angle_type": "horizontal_azimuth",
+            "angle_unit": "degree",
+            "angle_positive": "left",
+            "speed_type": "radial"
+          }
+        },
+        "bev": {
+          "x_bound_m": [
+            0,
+            192
+          ],
+          "y_bound_m": [
+            -40,
+            40
+          ],
+          "cell_size_m": [
+            0.4,
+            0.4
+          ]
+        },
+        "model": {
+          "input_size_hw": [
+            512,
+            1408
+          ],
+          "depth_bound_m": [
+            2,
+            242,
+            2
+          ],
+          "z_bound_m": [
+            -5,
+            3
+          ],
+          "max_radar_points_pv": 1536,
+          "post_center_margin_m": 10,
+          "image_augmentation": {
+            "resize_lim": [
+              0.37,
+              0.38
+            ],
+            "rotation_deg": [
+              0,
+              0
+            ],
+            "bottom_crop_fraction": [
+              0,
+              0.05
+            ],
+            "random_flip": true
+          },
+          "bev_augmentation": {
+            "rotation_probability": 1,
+            "rotation_deg": [
+              -1,
+              1
+            ],
+            "scale": [
+              0.95,
+              1.03
+            ],
+            "flip_x_probability": 0,
+            "flip_y_probability": 0
+          }
+        },
+        "training": {
+          "epochs": 100,
+          "batch_size": 1,
+          "seed": 0,
+          "learning_rate": 0.00005,
+          "weight_decay": 0.0001,
+          "lr_milestone_ratios": [
+            0.3,
+            0.7
+          ],
+          "lr_gamma": 0.1,
+          "num_workers": 0,
+          "checkpoint_every_n_epochs": 8,
+          "validate_during_training": true,
+          "validation_every_n_epochs": 5,
+          "init_checkpoint": null
+        },
+        "evaluation": {
+          "score_threshold": 0.5,
+          "match_distance_m": 2,
+          "max_frames": -1,
+          "visualizations": true,
+          "distance_bins_m": [
+            0,
+            50,
+            100,
+            150,
+            200,
+            240
+          ]
+        },
+        "annotations": {
+          "category_name": "vehicle.car",
+          "size_order": "length_width_height",
+          "translation_is_ground_contact": true
+        }
+      },
+      "expected": {
+        "ida_aug_conf": {
+          "resize_lim": [
+            0.37,
+            0.38
+          ],
+          "final_dim": [
+            512,
+            1408
+          ],
+          "rot_lim": [
+            0,
+            0
+          ],
+          "H": 2160,
+          "W": 3840,
+          "rand_flip": true,
+          "bot_pct_lim": [
+            0,
+            0.05
+          ],
+          "cams": [
+            "CAM_FRONT"
+          ],
+          "Ncams": 1
+        },
+        "bda_aug_conf": {
+          "rot_ratio": 1,
+          "rot_lim": [
+            -1,
+            1
+          ],
+          "scale_lim": [
+            0.95,
+            1.03
+          ],
+          "flip_dx_ratio": 0,
+          "flip_dy_ratio": 0
+        },
+        "backbone_img_conf": {
+          "x_bound": [
+            0,
+            192,
+            0.4
+          ],
+          "y_bound": [
+            -40,
+            40,
+            0.4
+          ],
+          "z_bound": [
+            -5,
+            3,
+            8
+          ],
+          "d_bound": [
+            2,
+            242,
+            2
+          ],
+          "final_dim": [
+            512,
+            1408
+          ],
+          "downsample_factor": 16,
+          "img_backbone_conf": {
+            "type": "ResNet",
+            "depth": 50,
+            "frozen_stages": 0,
+            "out_indices": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "norm_eval": false,
+            "init_cfg": {
+              "type": "Pretrained",
+              "checkpoint": "torchvision://resnet50"
+            }
+          },
+          "img_neck_conf": {
+            "type": "SECONDFPN",
+            "in_channels": [
+              256,
+              512,
+              1024,
+              2048
+            ],
+            "upsample_strides": [
+              0.25,
+              0.5,
+              1,
+              2
+            ],
+            "out_channels": [
+              128,
+              128,
+              128,
+              128
+            ]
+          },
+          "depth_net_conf": {
+            "in_channels": 512,
+            "mid_channels": 256
+          },
+          "radar_view_transform": true,
+          "camera_aware": false,
+          "output_channels": 80
+        },
+        "backbone_pts_conf": {
+          "pts_voxel_layer": {
+            "max_num_points": 8,
+            "voxel_size": [
+              8,
+              1,
+              2
+            ],
+            "point_cloud_range": [
+              0,
+              2,
+              0,
+              1408,
+              242,
+              2
+            ],
+            "max_voxels": [
+              768,
+              1024
+            ]
+          },
+          "pts_voxel_encoder": {
+            "type": "PillarFeatureNet",
+            "in_channels": 5,
+            "feat_channels": [
+              32,
+              64
+            ],
+            "with_distance": false,
+            "with_cluster_center": false,
+            "with_voxel_center": true,
+            "voxel_size": [
+              8,
+              1,
+              2
+            ],
+            "point_cloud_range": [
+              0,
+              2,
+              0,
+              1408,
+              242,
+              2
+            ],
+            "norm_cfg": {
+              "type": "BN1d",
+              "eps": 0.001,
+              "momentum": 0.01
+            },
+            "legacy": true
+          },
+          "pts_middle_encoder": {
+            "type": "PointPillarsScatter",
+            "in_channels": 64,
+            "output_shape": [
+              240,
+              176
+            ]
+          },
+          "pts_backbone": {
+            "type": "SECOND",
+            "in_channels": 64,
+            "out_channels": [
+              64,
+              128,
+              256
+            ],
+            "layer_nums": [
+              3,
+              5,
+              5
+            ],
+            "layer_strides": [
+              1,
+              2,
+              2
+            ],
+            "norm_cfg": {
+              "type": "BN",
+              "eps": 0.001,
+              "momentum": 0.01
+            },
+            "conv_cfg": {
+              "type": "Conv2d",
+              "bias": true,
+              "padding_mode": "reflect"
+            }
+          },
+          "pts_neck": {
+            "type": "SECONDFPN",
+            "in_channels": [
+              64,
+              128,
+              256
+            ],
+            "out_channels": [
+              128,
+              128,
+              128
+            ],
+            "upsample_strides": [
+              0.5,
+              1,
+              2
+            ],
+            "norm_cfg": {
+              "type": "BN",
+              "eps": 0.001,
+              "momentum": 0.01
+            },
+            "upsample_cfg": {
+              "type": "deconv",
+              "bias": false
+            },
+            "use_conv_for_no_stride": true
+          },
+          "occupancy_init": 0.01,
+          "out_channels_pts": 80
+        },
+        "fuser_conf": {
+          "img_dims": 80,
+          "pts_dims": 80,
+          "embed_dims": 128,
+          "num_layers": 6,
+          "num_heads": 4,
+          "bev_shape": [
+            200,
+            480
+          ]
+        },
+        "head_conf": {
+          "bev_backbone_conf": {
+            "type": "ResNet",
+            "in_channels": 128,
+            "depth": 18,
+            "num_stages": 3,
+            "strides": [
+              1,
+              2,
+              2
+            ],
+            "dilations": [
+              1,
+              1,
+              1
+            ],
+            "out_indices": [
+              0,
+              1,
+              2
+            ],
+            "norm_eval": false,
+            "base_channels": 160
+          },
+          "bev_neck_conf": {
+            "type": "SECONDFPN",
+            "in_channels": [
+              128,
+              160,
+              320,
+              640
+            ],
+            "upsample_strides": [
+              1,
+              2,
+              4,
+              8
+            ],
+            "out_channels": [
+              64,
+              64,
+              64,
+              64
+            ]
+          },
+          "tasks": [
+            {
+              "num_class": 1,
+              "class_names": [
+                "car"
+              ]
+            },
+            {
+              "num_class": 2,
+              "class_names": [
+                "truck",
+                "construction_vehicle"
+              ]
+            },
+            {
+              "num_class": 2,
+              "class_names": [
+                "bus",
+                "trailer"
+              ]
+            },
+            {
+              "num_class": 1,
+              "class_names": [
+                "barrier"
+              ]
+            },
+            {
+              "num_class": 2,
+              "class_names": [
+                "motorcycle",
+                "bicycle"
+              ]
+            },
+            {
+              "num_class": 2,
+              "class_names": [
+                "pedestrian",
+                "traffic_cone"
+              ]
+            }
+          ],
+          "common_heads": {
+            "reg": [
+              2,
+              2
+            ],
+            "height": [
+              1,
+              2
+            ],
+            "dim": [
+              3,
+              2
+            ],
+            "rot": [
+              2,
+              2
+            ],
+            "vel": [
+              2,
+              2
+            ]
+          },
+          "bbox_coder": {
+            "type": "CenterPointBBoxCoder",
+            "post_center_range": [
+              -10,
+              -50,
+              -15,
+              202,
+              50,
+              13
+            ],
+            "max_num": 500,
+            "score_threshold": 0.1,
+            "out_size_factor": 1,
+            "voxel_size": [
+              0.4,
+              0.4,
+              8
+            ],
+            "pc_range": [
+              0,
+              -40,
+              -5,
+              192,
+              40,
+              3
+            ],
+            "code_size": 9
+          },
+          "train_cfg": {
+            "point_cloud_range": [
+              0,
+              -40,
+              -5,
+              192,
+              40,
+              3
+            ],
+            "grid_size": [
+              480,
+              200,
+              1
+            ],
+            "voxel_size": [
+              0.4,
+              0.4,
+              8
+            ],
+            "out_size_factor": 1,
+            "dense_reg": 1,
+            "gaussian_overlap": 0.1,
+            "max_objs": 500,
+            "min_radius": 2,
+            "code_weights": [
+              4,
+              2,
+              0.5,
+              1.5,
+              1.5,
+              0.5,
+              3,
+              3,
+              0.2,
+              0.2
+            ]
+          },
+          "test_cfg": {
+            "post_center_limit_range": [
+              -10,
+              -50,
+              -15,
+              202,
+              50,
+              13
+            ],
+            "max_per_img": 500,
+            "max_pool_nms": false,
+            "min_radius": [
+              9,
+              14,
+              12,
+              2,
+              1,
+              0.5
+            ],
+            "score_threshold": 0.01,
+            "out_size_factor": 1,
+            "voxel_size": [
+              0.4,
+              0.4,
+              8
+            ],
+            "nms_type": "circle",
+            "pre_max_size": 1000,
+            "post_max_size": 150,
+            "nms_thr": 0.2
+          },
+          "in_channels": 256,
+          "loss_cls": {
+            "type": "GaussianFocalLoss",
+            "reduction": "mean"
+          },
+          "loss_bbox": {
+            "type": "SmoothL1Loss",
+            "beta": 0.05,
+            "reduction": "mean",
+            "loss_weight": 0.5
+          },
+          "gaussian_overlap": 0.1,
+          "min_radius": 2
+        }
+      }
+    },
+    {
+      "name": "custom_geometry",
+      "config": {
+        "schema_version": 2,
+        "scene_id": "new_scene",
+        "inputs": {
+          "radar_csv": "/absolute/path/to/radar.csv",
+          "image_dir": "/absolute/path/to/images",
+          "annotation_dir": "/absolute/path/to/json_annotations",
+          "radar_coordinate_mode": "without_xy",
+          "radar_xy_y_positive": "left",
+          "image_filename_template": "{frame}.png",
+          "annotation_filename_template": "{frame}.json",
+          "frame_id_offset": 0,
+          "radar_columns": {
+            "frame": "Frame",
+            "range": "Range",
+            "azimuth": "Angle",
+            "radial_speed": "Speed",
+            "x": "X",
+            "y": "Y"
+          }
+        },
+        "output": {
+          "data_root": "../data/prepared/new_scene",
+          "info_pkl_name": "new_scene_all.pkl",
+          "output_root": "../outputs/scenes/new_scene",
+          "info_pkl_names": {
+            "train": "new_scene_train.pkl",
+            "val": "new_scene_val.pkl",
+            "test": "new_scene_test.pkl"
+          }
+        },
+        "dataset_split": {
+          "strategy": "chronological",
+          "train_ratio": 0.7,
+          "val_ratio": 0.2,
+          "test_ratio": 0.1
+        },
+        "calibration": {
+          "coordinate_convention": "world_forward_left_up__camera_forward_left_up",
+          "ground_z_world_m": -30,
+          "camera": {
+            "intrinsics": {
+              "fx": 3325.5375505322445,
+              "fy": 3325.5375505322445,
+              "cx": 1920,
+              "cy": 1080
+            },
+            "image_width": 2304,
+            "image_height": 1296,
+            "world_to_camera_4x4": [
+              [
+                0.93969262,
+                0,
+                -0.34202014,
+                0
+              ],
+              [
+                0,
+                1,
+                0,
+                0
+              ],
+              [
+                0.34202014,
+                0,
+                0.93969262,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                1
+              ]
+            ]
+          },
+          "radar": {
+            "position_world_xy_m": [
+              0,
+              0
+            ],
+            "height_above_ground_m": 30,
+            "yaw_deg": 0,
+            "return_height_above_ground_m": 0,
+            "signal_feature": {
+              "type": "none",
+              "normalization": "none",
+              "stats_filename": "radar_signal_stats.json"
+            },
+            "range_type": "slant",
+            "angle_type": "horizontal_azimuth",
+            "angle_unit": "degree",
+            "angle_positive": "left",
+            "speed_type": "radial"
+          }
+        },
+        "bev": {
+          "x_bound_m": [
+            0,
+            128
+          ],
+          "y_bound_m": [
+            -32,
+            32
+          ],
+          "cell_size_m": 0.5
+        },
+        "model": {
+          "input_size_hw": [
+            256,
+            1024
+          ],
+          "depth_bound_m": [
+            2,
+            162,
+            2
+          ],
+          "z_bound_m": [
+            -2,
+            6
+          ],
+          "max_radar_points_pv": 1536,
+          "post_center_margin_m": 10,
+          "image_augmentation": {
+            "resize_lim": [
+              0.46,
+              0.47
+            ],
+            "rotation_deg": [
+              0,
+              0
+            ],
+            "bottom_crop_fraction": [
+              0,
+              0.05
+            ],
+            "random_flip": true
+          },
+          "bev_augmentation": {
+            "rotation_probability": 1,
+            "rotation_deg": [
+              -1,
+              1
+            ],
+            "scale": [
+              0.95,
+              1.03
+            ],
+            "flip_x_probability": 0,
+            "flip_y_probability": 0
+          }
+        },
+        "training": {
+          "epochs": 100,
+          "batch_size": 1,
+          "seed": 0,
+          "learning_rate": 0.00005,
+          "weight_decay": 0.0001,
+          "lr_milestone_ratios": [
+            0.3,
+            0.7
+          ],
+          "lr_gamma": 0.1,
+          "num_workers": 0,
+          "checkpoint_every_n_epochs": 8,
+          "validate_during_training": true,
+          "validation_every_n_epochs": 5,
+          "init_checkpoint": null
+        },
+        "evaluation": {
+          "score_threshold": 0.5,
+          "match_distance_m": 2,
+          "max_frames": -1,
+          "visualizations": true,
+          "distance_bins_m": [
+            0,
+            50,
+            100,
+            150,
+            200,
+            240
+          ]
+        },
+        "annotations": {
+          "category_name": "vehicle.car",
+          "size_order": "length_width_height",
+          "translation_is_ground_contact": true
+        }
+      },
+      "expected": {
+        "ida_aug_conf": {
+          "resize_lim": [
+            0.46,
+            0.47
+          ],
+          "final_dim": [
+            256,
+            1024
+          ],
+          "rot_lim": [
+            0,
+            0
+          ],
+          "H": 1296,
+          "W": 2304,
+          "rand_flip": true,
+          "bot_pct_lim": [
+            0,
+            0.05
+          ],
+          "cams": [
+            "CAM_FRONT"
+          ],
+          "Ncams": 1
+        },
+        "bda_aug_conf": {
+          "rot_ratio": 1,
+          "rot_lim": [
+            -1,
+            1
+          ],
+          "scale_lim": [
+            0.95,
+            1.03
+          ],
+          "flip_dx_ratio": 0,
+          "flip_dy_ratio": 0
+        },
+        "backbone_img_conf": {
+          "x_bound": [
+            0,
+            128,
+            0.5
+          ],
+          "y_bound": [
+            -32,
+            32,
+            0.5
+          ],
+          "z_bound": [
+            -2,
+            6,
+            8
+          ],
+          "d_bound": [
+            2,
+            162,
+            2
+          ],
+          "final_dim": [
+            256,
+            1024
+          ],
+          "downsample_factor": 16,
+          "img_backbone_conf": {
+            "type": "ResNet",
+            "depth": 50,
+            "frozen_stages": 0,
+            "out_indices": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "norm_eval": false,
+            "init_cfg": {
+              "type": "Pretrained",
+              "checkpoint": "torchvision://resnet50"
+            }
+          },
+          "img_neck_conf": {
+            "type": "SECONDFPN",
+            "in_channels": [
+              256,
+              512,
+              1024,
+              2048
+            ],
+            "upsample_strides": [
+              0.25,
+              0.5,
+              1,
+              2
+            ],
+            "out_channels": [
+              128,
+              128,
+              128,
+              128
+            ]
+          },
+          "depth_net_conf": {
+            "in_channels": 512,
+            "mid_channels": 256
+          },
+          "radar_view_transform": true,
+          "camera_aware": false,
+          "output_channels": 80
+        },
+        "backbone_pts_conf": {
+          "pts_voxel_layer": {
+            "max_num_points": 8,
+            "voxel_size": [
+              8,
+              1,
+              2
+            ],
+            "point_cloud_range": [
+              0,
+              2,
+              0,
+              1024,
+              162,
+              2
+            ],
+            "max_voxels": [
+              768,
+              1024
+            ]
+          },
+          "pts_voxel_encoder": {
+            "type": "PillarFeatureNet",
+            "in_channels": 5,
+            "feat_channels": [
+              32,
+              64
+            ],
+            "with_distance": false,
+            "with_cluster_center": false,
+            "with_voxel_center": true,
+            "voxel_size": [
+              8,
+              1,
+              2
+            ],
+            "point_cloud_range": [
+              0,
+              2,
+              0,
+              1024,
+              162,
+              2
+            ],
+            "norm_cfg": {
+              "type": "BN1d",
+              "eps": 0.001,
+              "momentum": 0.01
+            },
+            "legacy": true
+          },
+          "pts_middle_encoder": {
+            "type": "PointPillarsScatter",
+            "in_channels": 64,
+            "output_shape": [
+              160,
+              128
+            ]
+          },
+          "pts_backbone": {
+            "type": "SECOND",
+            "in_channels": 64,
+            "out_channels": [
+              64,
+              128,
+              256
+            ],
+            "layer_nums": [
+              3,
+              5,
+              5
+            ],
+            "layer_strides": [
+              1,
+              2,
+              2
+            ],
+            "norm_cfg": {
+              "type": "BN",
+              "eps": 0.001,
+              "momentum": 0.01
+            },
+            "conv_cfg": {
+              "type": "Conv2d",
+              "bias": true,
+              "padding_mode": "reflect"
+            }
+          },
+          "pts_neck": {
+            "type": "SECONDFPN",
+            "in_channels": [
+              64,
+              128,
+              256
+            ],
+            "out_channels": [
+              128,
+              128,
+              128
+            ],
+            "upsample_strides": [
+              0.5,
+              1,
+              2
+            ],
+            "norm_cfg": {
+              "type": "BN",
+              "eps": 0.001,
+              "momentum": 0.01
+            },
+            "upsample_cfg": {
+              "type": "deconv",
+              "bias": false
+            },
+            "use_conv_for_no_stride": true
+          },
+          "occupancy_init": 0.01,
+          "out_channels_pts": 80
+        },
+        "fuser_conf": {
+          "img_dims": 80,
+          "pts_dims": 80,
+          "embed_dims": 128,
+          "num_layers": 6,
+          "num_heads": 4,
+          "bev_shape": [
+            128,
+            256
+          ]
+        },
+        "head_conf": {
+          "bev_backbone_conf": {
+            "type": "ResNet",
+            "in_channels": 128,
+            "depth": 18,
+            "num_stages": 3,
+            "strides": [
+              1,
+              2,
+              2
+            ],
+            "dilations": [
+              1,
+              1,
+              1
+            ],
+            "out_indices": [
+              0,
+              1,
+              2
+            ],
+            "norm_eval": false,
+            "base_channels": 160
+          },
+          "bev_neck_conf": {
+            "type": "SECONDFPN",
+            "in_channels": [
+              128,
+              160,
+              320,
+              640
+            ],
+            "upsample_strides": [
+              1,
+              2,
+              4,
+              8
+            ],
+            "out_channels": [
+              64,
+              64,
+              64,
+              64
+            ]
+          },
+          "tasks": [
+            {
+              "num_class": 1,
+              "class_names": [
+                "car"
+              ]
+            },
+            {
+              "num_class": 2,
+              "class_names": [
+                "truck",
+                "construction_vehicle"
+              ]
+            },
+            {
+              "num_class": 2,
+              "class_names": [
+                "bus",
+                "trailer"
+              ]
+            },
+            {
+              "num_class": 1,
+              "class_names": [
+                "barrier"
+              ]
+            },
+            {
+              "num_class": 2,
+              "class_names": [
+                "motorcycle",
+                "bicycle"
+              ]
+            },
+            {
+              "num_class": 2,
+              "class_names": [
+                "pedestrian",
+                "traffic_cone"
+              ]
+            }
+          ],
+          "common_heads": {
+            "reg": [
+              2,
+              2
+            ],
+            "height": [
+              1,
+              2
+            ],
+            "dim": [
+              3,
+              2
+            ],
+            "rot": [
+              2,
+              2
+            ],
+            "vel": [
+              2,
+              2
+            ]
+          },
+          "bbox_coder": {
+            "type": "CenterPointBBoxCoder",
+            "post_center_range": [
+              -10,
+              -42,
+              -12,
+              138,
+              42,
+              16
+            ],
+            "max_num": 500,
+            "score_threshold": 0.1,
+            "out_size_factor": 1,
+            "voxel_size": [
+              0.5,
+              0.5,
+              8
+            ],
+            "pc_range": [
+              0,
+              -32,
+              -2,
+              128,
+              32,
+              6
+            ],
+            "code_size": 9
+          },
+          "train_cfg": {
+            "point_cloud_range": [
+              0,
+              -32,
+              -2,
+              128,
+              32,
+              6
+            ],
+            "grid_size": [
+              256,
+              128,
+              1
+            ],
+            "voxel_size": [
+              0.5,
+              0.5,
+              8
+            ],
+            "out_size_factor": 1,
+            "dense_reg": 1,
+            "gaussian_overlap": 0.1,
+            "max_objs": 500,
+            "min_radius": 2,
+            "code_weights": [
+              4,
+              2,
+              0.5,
+              1.5,
+              1.5,
+              0.5,
+              3,
+              3,
+              0.2,
+              0.2
+            ]
+          },
+          "test_cfg": {
+            "post_center_limit_range": [
+              -10,
+              -42,
+              -12,
+              138,
+              42,
+              16
+            ],
+            "max_per_img": 500,
+            "max_pool_nms": false,
+            "min_radius": [
+              9,
+              14,
+              12,
+              2,
+              1,
+              0.5
+            ],
+            "score_threshold": 0.01,
+            "out_size_factor": 1,
+            "voxel_size": [
+              0.5,
+              0.5,
+              8
+            ],
+            "nms_type": "circle",
+            "pre_max_size": 1000,
+            "post_max_size": 150,
+            "nms_thr": 0.2
+          },
+          "in_channels": 256,
+          "loss_cls": {
+            "type": "GaussianFocalLoss",
+            "reduction": "mean"
+          },
+          "loss_bbox": {
+            "type": "SmoothL1Loss",
+            "beta": 0.05,
+            "reduction": "mean",
+            "loss_weight": 0.5
+          },
+          "gaussian_overlap": 0.1,
+          "min_radius": 2
+        }
+      }
+    }
+  ],
+  "methods": {
+    "lr_scheduler_step": "def lr_scheduler_step(self,scheduler,optimizer_idx,metric):\n        scheduler.step()",
+    "train_dataloader": "def train_dataloader(self):\n        train_dataset = NuscDatasetRadarDet(\n            ida_aug_conf=self.ida_aug_conf,\n            bda_aug_conf=self.bda_aug_conf,\n            rda_aug_conf=self.rda_aug_conf,\n            img_backbone_conf=self.backbone_img_conf,\n            classes=self.class_names,\n            data_root=self.data_root,\n            info_paths=self.train_info_paths,\n            is_train=True,\n            use_cbgs=self.data_use_cbgs,\n            img_conf=self.img_conf,\n            load_interval=self.load_interval,\n            num_sweeps=self.num_sweeps,\n            sweep_idxes=self.sweep_idxes,\n            key_idxes=self.key_idxes,\n            return_image=self.return_image,\n            return_depth=self.return_depth,\n            return_radar_pv=self.return_radar_pv,\n            remove_z_axis=self.remove_z_axis,\n            depth_path='depth_gt',\n            radar_pv_path=self.radar_pv_path,\n            radar_pv_num_features=self.radar_pv_num_features,\n            max_radar_points_pv=getattr(self, 'max_radar_points_pv', 1536),\n            radar_signal_mean=getattr(self, 'radar_signal_mean', 4.783),\n            radar_signal_std=getattr(self, 'radar_signal_std', 7.576),\n        )\n\n        train_loader = torch.utils.data.DataLoader(\n            train_dataset,\n            batch_size=self.batch_size_per_device,\n            # num_workers=4,\n            num_workers=getattr(self, 'num_workers', 0),\n            drop_last=True,\n            shuffle=False,\n            collate_fn=partial(collate_fn,\n                               is_return_image=self.return_image,\n                               is_return_depth=self.return_depth,\n                               is_return_radar_pv=self.return_radar_pv),\n            sampler=None,\n        )\n        return train_loader",
+    "val_dataloader": "def val_dataloader(self):\n        val_dataset = NuscDatasetRadarDet(\n            ida_aug_conf=self.ida_aug_conf,\n            bda_aug_conf=self.bda_aug_conf,\n            rda_aug_conf=self.rda_aug_conf,\n            img_backbone_conf=self.backbone_img_conf,\n            classes=self.class_names,\n            data_root=self.data_root,\n            info_paths=self.val_info_paths,\n            is_train=False,\n            img_conf=self.img_conf,\n            load_interval=self.load_interval,\n            num_sweeps=self.num_sweeps,\n            sweep_idxes=self.sweep_idxes,\n            key_idxes=self.key_idxes,\n            return_image=self.return_image,\n            return_depth=self.return_depth,\n            return_radar_pv=self.return_radar_pv,\n            remove_z_axis=self.remove_z_axis,\n            radar_pv_path=self.radar_pv_path,\n            radar_pv_num_features=self.radar_pv_num_features,\n            max_radar_points_pv=getattr(self, 'max_radar_points_pv', 1536),\n            radar_signal_mean=getattr(self, 'radar_signal_mean', 4.783),\n            radar_signal_std=getattr(self, 'radar_signal_std', 7.576),\n        )\n        val_loader = torch.utils.data.DataLoader(\n            val_dataset,\n            batch_size=self.batch_size_per_device,\n            num_workers=getattr(self, 'num_workers', 0),\n            shuffle=False,\n            collate_fn=partial(collate_fn,\n                               is_return_image=self.return_image,\n                               is_return_depth=self.return_depth,\n                               is_return_radar_pv=self.return_radar_pv),\n            sampler=None,\n        )\n        return val_loader",
+    "predict_dataloader": "def predict_dataloader(self):\n        predict_dataset = NuscDatasetRadarDet(\n            ida_aug_conf=self.ida_aug_conf,\n            bda_aug_conf=self.bda_aug_conf,\n            rda_aug_conf=self.rda_aug_conf,\n            img_backbone_conf=self.backbone_img_conf,\n            classes=self.class_names,\n            data_root=self.data_root,\n            info_paths=getattr(self, 'predict_info_paths', self.val_info_paths),\n            is_train=False,\n            img_conf=self.img_conf,\n            load_interval=self.load_interval,\n            num_sweeps=self.num_sweeps,\n            sweep_idxes=self.sweep_idxes,\n            key_idxes=self.key_idxes,\n            return_image=self.return_image,\n            return_depth=self.return_depth,\n            return_radar_pv=self.return_radar_pv,\n            remove_z_axis=self.remove_z_axis,\n            radar_pv_path=self.radar_pv_path,\n            radar_pv_num_features=self.radar_pv_num_features,\n            max_radar_points_pv=getattr(self, 'max_radar_points_pv', 1536),\n            radar_signal_mean=getattr(self, 'radar_signal_mean', 4.783),\n            radar_signal_std=getattr(self, 'radar_signal_std', 7.576),\n        )\n        predict_loader = torch.utils.data.DataLoader(\n            predict_dataset,\n            batch_size=self.batch_size_per_device,\n            num_workers=getattr(self, 'num_workers', 0),\n            shuffle=False,\n            collate_fn=partial(collate_fn,\n                               is_return_image=self.return_image,\n                               is_return_depth=self.return_depth,\n                               is_return_radar_pv=self.return_radar_pv),\n            sampler=None,\n        )\n        return predict_loader",
+    "training_step": "def training_step(self, batch, batch_idx=0):\n        if self.global_rank == 0:\n            for group in self.trainer.optimizers[0].param_groups:\n                self.log('learning_rate', group['lr'])\n        sweep_imgs, mats, _, gt_boxes_3d, gt_labels_3d, _, _, pts_pv = batch\n        if torch.cuda.is_available():\n            sweep_imgs = sweep_imgs.cuda()\n            mats = {key: value.cuda() for key, value in mats.items()}\n            pts_pv = pts_pv.cuda()\n            gt_boxes_3d = [box.cuda() for box in gt_boxes_3d]\n            gt_labels_3d = [label.cuda() for label in gt_labels_3d]\n        predictions, _ = self(sweep_imgs, mats, pts_pv=pts_pv, is_train=True)\n        targets = self.model.get_targets(gt_boxes_3d, gt_labels_3d)\n        loss_detection, loss_heatmap, loss_bbox = self.model.loss(targets, predictions)\n        zero = loss_detection.new_zeros(())\n        self.log('train/total', loss_detection)\n        self.log('train/detection', loss_detection)\n        self.log('train/heatmap', loss_heatmap)\n        self.log('train/bbox', loss_bbox)\n        self.log('train/depth', zero)\n        return loss_detection",
+    "validation_step": "def validation_step(self, batch, batch_idx):\n        \"\"\"Validation counterpart of the no-explicit-depth-loss objective.\"\"\"\n        sweep_imgs, mats, _, gt_boxes_3d, gt_labels_3d, _, _, pts_pv = batch\n        if torch.cuda.is_available():\n            sweep_imgs = sweep_imgs.cuda()\n            mats = {key: value.cuda() for key, value in mats.items()}\n            pts_pv = pts_pv.cuda()\n            gt_boxes_3d = [box.cuda() for box in gt_boxes_3d]\n            gt_labels_3d = [label.cuda() for label in gt_labels_3d]\n        with torch.no_grad():\n            predictions, _ = self(sweep_imgs, mats, pts_pv=pts_pv, is_train=True)\n            targets = self.model.get_targets(gt_boxes_3d, gt_labels_3d)\n            loss_detection, loss_heatmap, loss_bbox = self.model.loss(targets, predictions)\n        return loss_detection, loss_heatmap, loss_bbox, loss_detection.new_zeros(())",
+    "forward": "def forward(self, sweep_imgs, mats, is_train=False, **inputs):\n          return self.model(sweep_imgs, mats, sweep_ptss=inputs['pts_pv'], is_train=is_train)",
+    "validation_epoch_end": "def validation_epoch_end(self, validation_step_outputs):\n          detection_losses = list()\n          heatmap_losses = list()\n          bbox_losses = list()\n          depth_losses = list()\n          for validation_step_output in validation_step_outputs:\n              detection_losses.append(validation_step_output[0])\n              heatmap_losses.append(validation_step_output[1])\n              bbox_losses.append(validation_step_output[2])\n              depth_losses.append(validation_step_output[3])\n          synchronize()\n\n          self.log('val/detection', torch.mean(torch.stack(detection_losses)), on_epoch=True)\n          self.log('val/heatmap', torch.mean(torch.stack(heatmap_losses)), on_epoch=True)\n          self.log('val/bbox', torch.mean(torch.stack(bbox_losses)), on_epoch=True)\n          self.log('val/depth', torch.mean(torch.stack(depth_losses)), on_epoch=True)"
+  }
+}

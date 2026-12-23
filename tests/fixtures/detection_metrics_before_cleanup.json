@@ -1,0 +1,77 @@
+{
+  "origin": "Frozen from scripts/evaluation/eval_s3.py before historical-file cleanup on 2026-11-20; test reference only, never used by the runtime evaluator.",
+  "constants": {
+    "DISTANCE_BINS": [
+      0,
+      50,
+      100,
+      150,
+      200,
+      240
+    ],
+    "BOX_EDGES": [
+      [
+        0,
+        1
+      ],
+      [
+        1,
+        2
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        3,
+        0
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        5,
+        6
+      ],
+      [
+        6,
+        7
+      ],
+      [
+        7,
+        4
+      ],
+      [
+        0,
+        4
+      ],
+      [
+        1,
+        5
+      ],
+      [
+        2,
+        6
+      ],
+      [
+        3,
+        7
+      ]
+    ]
+  },
+  "functions": {
+    "make_corners": "def make_corners(length: float, width: float, height: float, center: np.ndarray, yaw: float) -> np.ndarray:\n    \"\"\"Return 8 S3-world corners for a box whose center is ``center``.\"\"\"\n    local = np.array([\n        [ length / 2,  width / 2, -height / 2],\n        [ length / 2, -width / 2, -height / 2],\n        [-length / 2, -width / 2, -height / 2],\n        [-length / 2,  width / 2, -height / 2],\n        [ length / 2,  width / 2,  height / 2],\n        [ length / 2, -width / 2,  height / 2],\n        [-length / 2, -width / 2,  height / 2],\n        [-length / 2,  width / 2,  height / 2],\n    ], dtype=np.float64)\n    rotation = np.array([\n        [np.cos(yaw), -np.sin(yaw), 0.0],\n        [np.sin(yaw),  np.cos(yaw), 0.0],\n        [0.0,          0.0,         1.0],\n    ], dtype=np.float64)\n    return local @ rotation.T + center[None, :]",
+    "gt_box": "def gt_box(annotation: dict) -> dict:\n    center = np.asarray(annotation['translation'], dtype=np.float64)\n    orientation = Quaternion(annotation['rotation'])\n    forward = orientation.rotation_matrix @ np.array([1.0, 0.0, 0.0])\n    # pkl annotation follows nuScenes Box convention [width, length, height].\n    # Rendering is clearer in physical [length, width, height] order.\n    stored_width, stored_length, height = map(float, annotation['size'])\n    return {\n        'token': annotation.get('token', ''),\n        'center': center,\n        'size': np.array([stored_length, stored_width, height], dtype=np.float64),\n        'yaw': float(np.arctan2(forward[1], forward[0])),\n    }",
+    "prediction_box": "def prediction_box(box: np.ndarray, corners: np.ndarray, score: float, label: int,\n                   class_names: list[str]) -> dict:\n    \"\"\"Read a decoded LiDAR box using its native X/Y/Z size and yaw convention.\n\n    ``CenterPointBBoxCoder`` produces [x, y, z, x_size, y_size, z_size, yaw].\n    ``CenterHead.get_bboxes`` converts z from the gravity centre to bottom\n    centre before constructing ``LiDARInstance3DBoxes``.  The latter's\n    ``corners`` property is therefore the authoritative geometry for drawing;\n    no legacy yaw-minus-90-degree correction is applied to S3.\n    \"\"\"\n    x, y, bottom_z, length, width, height, yaw = map(float, box[:7])\n    return {\n        'center': np.array([x, y, bottom_z + height / 2.0], dtype=np.float64),\n        'size': np.array([length, width, height], dtype=np.float64),\n        'corners': np.asarray(corners, dtype=np.float64),\n        'yaw': yaw,\n        'raw_yaw': yaw,\n        'score': float(score),\n        'label': int(label),\n        'class_name': class_names[int(label)] if 0 <= int(label) < len(class_names) else f'class_{int(label)}',\n        'velocity': [float(box[7]) if len(box) > 7 else 0.0, float(box[8]) if len(box) > 8 else 0.0],\n    }",
+    "camera_world_to_standard": "def camera_world_to_standard(cam_info: dict) -> np.ndarray:\n    \"\"\"Read standard-camera calibration stored by build_s3s_smoke_data.py.\"\"\"\n    sensor = cam_info['calibrated_sensor']\n    camera_to_world = np.eye(4, dtype=np.float64)\n    camera_to_world[:3, :3] = Quaternion(sensor['rotation']).rotation_matrix\n    camera_to_world[:3, 3] = np.asarray(sensor['translation'], dtype=np.float64)\n    return np.linalg.inv(camera_to_world)",
+    "project_corners": "def project_corners(corners_world: np.ndarray, world_to_camera: np.ndarray, intrinsic: np.ndarray):\n    \"\"\"Project corners in CRN's standard pinhole frame: [right, down, forward].\"\"\"\n    homogeneous = np.concatenate((corners_world, np.ones((len(corners_world), 1))), axis=1)\n    camera = (world_to_camera @ homogeneous.T).T[:, :3]\n    forward = camera[:, 2]\n    valid = forward > 0.1\n    pixels = np.full((len(corners_world), 2), np.nan, dtype=np.float64)\n    if valid.any():\n        pixels[valid, 0] = intrinsic[0, 0] * camera[valid, 0] / forward[valid] + intrinsic[0, 2]\n        pixels[valid, 1] = intrinsic[1, 1] * camera[valid, 1] / forward[valid] + intrinsic[1, 2]\n    return pixels, valid",
+    "draw_box": "def draw_box(image: np.ndarray, pixels: np.ndarray, valid: np.ndarray, color: tuple[int, int, int], label: str) -> bool:\n    \"\"\"Draw only visible, in-front cuboid segments; return whether anything was drawn.\"\"\"\n    image_height, image_width = image.shape[:2]\n    drawn = False\n    for start, end in BOX_EDGES:\n        if not (valid[start] and valid[end]):\n            continue\n        p0, p1 = pixels[start], pixels[end]\n        if not (np.isfinite(p0).all() and np.isfinite(p1).all()):\n            continue\n        line = np.vstack((p0, p1))\n        if line[:, 0].max() < 0 or line[:, 0].min() >= image_width or line[:, 1].max() < 0 or line[:, 1].min() >= image_height:\n            continue\n        cv2.line(image, tuple(np.rint(p0).astype(int)), tuple(np.rint(p1).astype(int)), color, 3, cv2.LINE_AA)\n        drawn = True\n    if drawn:\n        anchor_candidates = pixels[valid & np.isfinite(pixels).all(axis=1)]\n        anchor = np.rint(anchor_candidates[np.argmin(anchor_candidates[:, 1])]).astype(int)\n        anchor[0] = int(np.clip(anchor[0], 0, image_width - 1))\n        anchor[1] = int(np.clip(anchor[1] - 6, 20, image_height - 1))\n        cv2.putText(image, label, tuple(anchor), cv2.FONT_HERSHEY_SIMPLEX, 0.62, color, 2, cv2.LINE_AA)\n    return drawn",
+    "match_bev": "def match_bev(gt_boxes: list[dict], pred_boxes: list[dict], threshold: float):\n    \"\"\"Score-independent greedy one-to-one match by ascending BEV distance.\"\"\"\n    pairs = []\n    for gi, gt in enumerate(gt_boxes):\n        for pi, prediction in enumerate(pred_boxes):\n            distance = float(np.linalg.norm(gt['center'][:2] - prediction['center'][:2]))\n            if distance <= threshold:\n                pairs.append((distance, gi, pi))\n    pairs.sort(key=lambda item: item[0])\n    used_gt, used_pred, matches = set(), set(), []\n    for distance, gi, pi in pairs:\n        if gi not in used_gt and pi not in used_pred:\n            used_gt.add(gi)\n            used_pred.add(pi)\n            matches.append((gi, pi, distance))\n    return matches, [i for i in range(len(gt_boxes)) if i not in used_gt], [i for i in range(len(pred_boxes)) if i not in used_pred]",
+    "distance_bin": "def distance_bin(distance: float) -> str | None:\n    for left, right in zip(DISTANCE_BINS[:-1], DISTANCE_BINS[1:]):\n        if left <= distance < right:\n            return f'{int(left)}-{int(right)}m'\n    return None",
+    "empty_stats": "def empty_stats() -> dict:\n    names = [f'{int(left)}-{int(right)}m' for left, right in zip(DISTANCE_BINS[:-1], DISTANCE_BINS[1:])]\n    return {\n        'frames': 0, 'gt': 0, 'predictions': 0, 'tp': 0,\n        'ate_2d': [], 'lon_abs': [], 'lat_abs': [], 'aoe_rad': [],\n        'bins': {name: {'gt': 0, 'tp': 0, 'fp': 0, 'ate_2d': []} for name in names},\n    }",
+    "update_stats": "def update_stats(stats: dict, gt_boxes: list[dict], pred_boxes: list[dict], matches, unmatched_pred: list[int]) -> None:\n    stats['frames'] += 1\n    stats['gt'] += len(gt_boxes)\n    stats['predictions'] += len(pred_boxes)\n    stats['tp'] += len(matches)\n    for gt in gt_boxes:\n        name = distance_bin(float(np.linalg.norm(gt['center'][:2])))\n        if name:\n            stats['bins'][name]['gt'] += 1\n    for pi in unmatched_pred:\n        name = distance_bin(float(np.linalg.norm(pred_boxes[pi]['center'][:2])))\n        if name:\n            stats['bins'][name]['fp'] += 1\n    for gi, pi, _ in matches:\n        gt, prediction = gt_boxes[gi], pred_boxes[pi]\n        delta = prediction['center'][:2] - gt['center'][:2]\n        ate = float(np.linalg.norm(delta))\n        aoe = abs((prediction['yaw'] - gt['yaw'] + np.pi) % (2 * np.pi) - np.pi)\n        stats['ate_2d'].append(ate)\n        stats['lon_abs'].append(abs(float(delta[0])))\n        stats['lat_abs'].append(abs(float(delta[1])))\n        stats['aoe_rad'].append(float(aoe))\n        name = distance_bin(float(np.linalg.norm(gt['center'][:2])))\n        if name:\n            stats['bins'][name]['tp'] += 1\n            stats['bins'][name]['ate_2d'].append(ate)",
+    "summarize": "def summarize(stats: dict, score_threshold: float, match_distance: float, split: str) -> dict:\n    tp, gt, predictions = stats['tp'], stats['gt'], stats['predictions']\n    fn, fp = gt - tp, predictions - tp\n    values = lambda key: np.asarray(stats[key], dtype=np.float64)\n    result = {\n        'split': split,\n        'score_threshold': score_threshold,\n        'match_distance_m': match_distance,\n        'frames': stats['frames'], 'gt': gt, 'predictions': predictions, 'tp': tp, 'fn': fn, 'fp': fp,\n        'precision': float(tp / predictions) if predictions else 0.0,\n        'recall': float(tp / gt) if gt else 0.0,\n        'mota': float(1.0 - (fn + fp) / gt) if gt else 0.0,\n        'mean_2d_ate_m': float(values('ate_2d').mean()) if tp else None,\n        'p90_2d_ate_m': float(np.percentile(values('ate_2d'), 90)) if tp else None,\n        'mean_longitudinal_abs_error_m': float(values('lon_abs').mean()) if tp else None,\n        'mean_lateral_abs_error_m': float(values('lat_abs').mean()) if tp else None,\n        'mean_aoe_deg': float(np.degrees(values('aoe_rad').mean())) if tp else None,\n        'distance_bins': {},\n    }\n    for name, values_in_bin in stats['bins'].items():\n        errors = np.asarray(values_in_bin['ate_2d'], dtype=np.float64)\n        result['distance_bins'][name] = {\n            'gt': values_in_bin['gt'], 'tp': values_in_bin['tp'], 'fp': values_in_bin['fp'],\n            'mean_2d_ate_m': float(errors.mean()) if len(errors) else None,\n            'p90_2d_ate_m': float(np.percentile(errors, 90)) if len(errors) else None,\n        }\n    return result",
+    "write_prediction": "def write_prediction(writer: csv.writer, frame: int, status: str, box: dict,\n                     gt: dict | None = None, case_id: str | None = None) -> None:\n    row = [frame, status, box['class_name'], f\"{box['score']:.6f}\", *[f'{v:.6f}' for v in box['center']],\n           *[f'{v:.6f}' for v in box['size']], f\"{box['raw_yaw']:.6f}\", *[f'{v:.6f}' for v in box['velocity']]]\n    if gt is None:\n        row += ['', '', '']\n    else:\n        row += [gt['token'], f\"{gt['center'][0]:.6f}\", f\"{gt['center'][1]:.6f}\"]\n    if case_id is not None:\n        row.insert(0, case_id)\n    writer.writerow(row)"
+  }
+}

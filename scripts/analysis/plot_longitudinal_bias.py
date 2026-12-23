@@ -29,8 +29,8 @@ import numpy as np
 # 使用前只修改这一处配置；不需要在运行命令中传入任何参数。
 # =============================================================================
 # 完整路径示例；换成实际评估输出。CSV 文件名不表示已经启用跟踪。
-INPUT_CSV = Path("/home/wy666/CRN_TEST_delivery/outputs/evaluation/test_run1/detections_tp.csv")
-OUT_PREFIX = Path("/home/wy666/CRN_TEST_delivery/outputs/evaluation/test_run1/analysis/longitudinal_bias")
+INPUT_CSV = Path(__file__).resolve().parents[2] / "outputs/evaluation/test_run1/detections_tp.csv"
+OUT_PREFIX = Path(__file__).resolve().parents[2] / "outputs/evaluation/test_run1/analysis/longitudinal_bias"
 
 BIN_WIDTH_M = 10.0        # 用于绘制分箱均值的距离宽度（m）
 MIN_SCORE: float | None = None  # 一般保持 None；CSV 已按正式评估阈值筛选

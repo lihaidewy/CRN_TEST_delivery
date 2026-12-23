@@ -10,6 +10,7 @@ dist/
 
 # Raw and generated data are kept outside the source repository.
 data/*.csv
+/data/000122.json
 data/images/
 data/jsons/
 data/radar/
@@ -27,10 +28,8 @@ branches/**/outputs/
 *.npy
 *.npz
 
-# Offline installer cache: recreate with scripts/prepare_offline_bundle.sh.
-# Keep the small manifest so the bundle contents remain documented.
-/offline_bundle_rtx4000_cu117/*
-!/offline_bundle_rtx4000_cu117/MANIFEST.txt
+# Local installer caches
+/offline_bundle_*/
 
 # Pretrained weights are distributed separately from the source repository.
 /pretrained/*
@@ -40,6 +39,9 @@ branches/**/outputs/
 *.whl
 *.conda
 *.tar.gz
+# Pinned source distributions for the documented MMCV builds and regression fixtures.
+!/mmcv_offline/mmcv-full-1.6.0.tar.gz
+!/mmcv_offline/mmcv-full-1.7.2.tar.gz
 *.safetensors
 *.onnx
 
@@ -48,3 +50,8 @@ branches/**/outputs/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local recovery bundles, audit inventories and raw cases
+/CRN_archive_*/
+/归档核查_*/
+/data/case*/
